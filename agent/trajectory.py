@@ -119,10 +119,10 @@ def save_exploration_tree(tree: ExplorationTree, filename: str) -> None:
     try:
         _append_jsonl(tree.to_dict(), filename)
         logger.info("Exploration tree saved to %s", filename)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- optional sidecar persistence must fail open
         # Exploration capture is secondary telemetry and must never turn a completed agent run into
         # a failed run when a secondary artifact cannot be written.
-        logger.warning("Failed to save exploration tree: %s", exc)
+        logger.warning("Failed to save exploration tree: %s", exc, exc_info=True)
 
 
 def save_trajectory(
@@ -148,9 +148,12 @@ def save_trajectory(
         _append_jsonl(safe_entry, filename)
         logger.info("Trajectory saved to %s", filename)
     except Exception as exc:
-        logger.warning("Failed to save trajectory: %s", exc)
+        logger.warning("Failed to save trajectory: %s", exc, exc_info=True)
         return
 
-    # The sidecar's identities must be reproducible from the persisted trajectory.
-    tree = build_exploration_tree(safe_entry["conversations"], completed=completed)
-    save_exploration_tree(tree, exploration_filename or _exploration_filename(filename, completed))
+    try:
+        # The sidecar's identities must be reproducible from the persisted trajectory.
+        tree = build_exploration_tree(safe_entry["conversations"], completed=completed)
+        save_exploration_tree(tree, exploration_filename or _exploration_filename(filename, completed))
+    except Exception as exc:  # health: allow BLE001 -- a capture error must leave the primary write intact
+        logger.warning("Failed to capture exploration tree: %s", exc, exc_info=True)
