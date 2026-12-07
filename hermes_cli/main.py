@@ -2137,13 +2137,6 @@ def __getattr__(name):
     return value
 
 
-def cmd_verify(args):
-    """Detect a project's run recipe and smoke-test it."""
-    from hermes_cli.verify_cmd import run_verify_command
-
-    sys.exit(run_verify_command(args))
-
-
 def cmd_security(args):
     """Dispatch `hermes security <subcmd>`."""
     sub = getattr(args, "security_command", None)
@@ -2761,7 +2754,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "acp", "approvals", "auth", "backup", "bundles", "checkpoints", "codex-runtime", "completion",
         "computer-use", "connectors",
         "config", "console", "cron", "curator", "dashboard", "serve", "debug", "doctor",
-        "dump", "egress", "fallback", "gateway", "hooks", "import", "insights",
+        "dump", "egress", "exploration", "fallback", "gateway", "hooks", "import", "insights",
         "gui", "desktop", "kanban", "login", "logout", "logs", "lsp", "mcp", "memory", "migrate", "moa",
         "journey", "memory-graph", "learning",
         "model", "monitoring", "pairing", "pause", "peer", "pets", "plugins", "portal", "profile",
@@ -3344,7 +3337,9 @@ def _build_cli_parser():
 
     build_hooks_parser(subparsers, cmd_hooks=cmd_hooks)
     build_doctor_parser(subparsers, cmd_doctor=cmd_doctor)
-    build_verify_parser(subparsers, cmd_verify=cmd_verify)
+    build_verify_parser(subparsers)
+    from hermes_cli.exploration_cmd import build_exploration_parser
+    build_exploration_parser(subparsers)
     build_security_parser(subparsers, cmd_security=cmd_security)
     build_approvals_parser(subparsers, cmd_approvals=cmd_approvals)
     build_dump_parser(subparsers, cmd_dump=cmd_dump)

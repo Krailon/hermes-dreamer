@@ -28,8 +28,8 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Trajectory capture and persistence | Implemented | Capture historical agent execution and exploration events for offline analysis. |
 | Offline replay simulator | Implemented — initial scope | Replay recorded decisions without additional LLM calls; identify unsupported counterfactuals. |
 | Bounded exploration policy interface | Partial | A shared benchmark driver controls starts, refinements, and stopping in live runs and replay. General Hermes orchestration remains to be wired in. |
-| Rich branching and delegation capture | Partial | The benchmark records independent starts and linked refinements. Live delegation, retries, and backtracking remain to be instrumented. |
-| Task-level outcome verification | Partial | The benchmark independently checks exact integer answers and preserves unknowns. Other task verifiers remain to be added. |
+| Rich branching and delegation capture | Implemented — opt-in runtime scope | Hermes records request and retry decisions, response backtracking, and linked delegation results across joined, background, and nested runs. |
+| Task-level outcome verification | Implemented — explicit verifier scope | The benchmark checks exact integer answers. Operators can attach a Hermes project verification result to an ordinary captured turn. Unverified outcomes remain unknown. |
 | Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches and reports support, paired outcomes, and recorded cost. Replay of broader Hermes activity remains to be added. |
 | LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Selection uses separate holdout evidence. |
 | Policy sandbox and validation | Partial | The benchmark interprets JSON rules as data, rechecks holdout evidence before live execution, and enforces a bounded attempt budget in tool-free sessions. Broader runtime integration remains pending. |
@@ -109,9 +109,35 @@ The ordering below is a proposed engineering sequence, not an assertion that eve
 
 ### Phase 1 — Improve observability and verification
 
-- [ ] Extend discovery-tree capture to represent branching, delegation, retries, backtracking and outcomes.
-- [ ] Add explicit task-level verifiers and preserve unknown outcomes.
-- [ ] Add schema compatibility, privacy and instrumentation tests.
+- [x] Capture runtime decisions, response backtracking, and linked synchronous, background, and nested delegation outcomes.
+- [x] Attach explicit arithmetic and project verification evidence and preserve unknown outcomes.
+- [x] Exercise profile isolation, bounded retention, metadata-only capture, compatibility, and failure isolation through tests.
+
+#### Opt-in Hermes runtime capture
+
+Enable capture for the active Hermes profile and run a task in the project workspace:
+
+```bash
+hermes config set exploration.capture true
+hermes exploration list
+hermes exploration show "$RUN_ID"
+hermes verify /path/to/project --exploration-run "$RUN_ID"
+```
+
+Captures default to disabled. The profile-local store records opaque IDs, decisions, operational
+statuses, branch links, and available usage. Background completions link to their original branch
+after the parent returns. The store retains up to 200 runs, 1,000 events per run, and 20 verification
+receipts per run. It hides expired records after 30 days and prunes them on new capture. Recorder
+failures leave the turn result intact.
+
+An attachment requires a finished capture in the same profile and resolved local workspace.
+Verification describes that workspace at check time. Full checks can provide a pass or fail.
+Partial, skipped, timed-out, and unavailable checks leave the attached outcome unknown. The store
+keeps no prompts, answers, command bodies, tool output, or raw workspace paths. Runtime captures
+are available for inspection. The optimizer continues to use benchmark collections.
+
+The Linux run passed 183 targeted tests and all 14 repository checks. The capture tests exercised
+provider retries, discarded responses, nested and background delegation, and profile isolation.
 
 #### Benchmark collection milestone
 

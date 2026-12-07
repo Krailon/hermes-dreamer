@@ -319,7 +319,13 @@ class SubagentLifecycleService:
             _REGISTRY.records[subagent_id] = record
             if request.correlation_id:
                 _REGISTRY.correlations[correlation_key] = subagent_id
-        record.future = _EXECUTOR.submit(self._run, record, request.goal, parent)
+        from agent.exploration_capture import open_delegation
+
+        branch = open_delegation([(0, {}, child)], []).get(0)
+        if branch is not None:
+            record.future = _EXECUTOR.submit(contextvars.copy_context().run, self._run, record, request.goal, parent, branch)
+        else:
+            record.future = _EXECUTOR.submit(self._run, record, request.goal, parent)
         return handle
 
     def status(self, handle: SubagentHandle | Mapping[str, Any]) -> SubagentStatus:
@@ -412,7 +418,9 @@ class SubagentLifecycleService:
             if handle.correlation_id:
                 _REGISTRY.correlations.pop((handle.parent_session_id, handle.correlation_id), None)
 
-    def _run(self, record: _Record, goal: str, parent: Any) -> None:
+    def _run(self, record: _Record, goal: str, parent: Any, branch=None) -> None:
+        from agent.exploration_capture import record_child_result
+
         with _REGISTRY.lock:
             if record.state is not SubagentState.CANCEL_REQUESTED:
                 record.state = SubagentState.RUNNING
@@ -422,6 +430,7 @@ class SubagentLifecycleService:
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
+            record_child_result(branch, raw, background=True)
             status = str(raw.get("status", "error"))
             if status == "interrupted":
                 state = SubagentState.CANCELLED if record.state == SubagentState.CANCEL_REQUESTED else SubagentState.INTERRUPTED
@@ -434,6 +443,7 @@ class SubagentLifecycleService:
                 tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},
             )
         except Exception as exc:
+            record_child_result(branch, {"status": "error"}, background=True)
             state = SubagentState.FAILED
             fields = dict(error_classification=type(exc).__name__, error_message=_clip(exc))
         result = SubagentResult(record.handle, state, True, started_at=record.started_at, completed_at=time.time(), **fields)

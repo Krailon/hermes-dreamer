@@ -2,6 +2,9 @@
 
 import argparse
 import json
+import sys
+
+import pytest
 
 from hermes_cli.verify_cmd import run_verify_command
 
@@ -82,3 +85,68 @@ def test_failing_phase_exit_code(tmp_path, capsys):
 def test_bad_path(tmp_path, capsys):
     code = run_verify_command(make_args(tmp_path / "nope"))
     assert code == 2
+
+
+@pytest.mark.parametrize(("exit_code", "partial", "outcome"), [(0, False, "pass"), (4, False, "fail"), (0, True, "unknown")])
+def test_verification_attaches_only_classified_results(tmp_path, capsys, exit_code, partial, outcome):
+    from agent import exploration_store as store
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    run_id = store.create_run(home, tmp_path)
+    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None)
+    manifest = tmp_path / ".hermes"
+    manifest.mkdir()
+    command = f'"{sys.executable}" -c "raise SystemExit({exit_code})"'
+    (manifest / "environment.json").write_text(json.dumps({"recipe": {"name": "Private recipe", "test": [command]}}),
+                                               encoding="utf-8")
+    actual = run_verify_command(make_args(tmp_path, exploration_run=run_id, skip_start=partial, json=True))
+    assert actual == int(bool(exit_code))
+    assert json.loads(capsys.readouterr().out)["ok"] == (exit_code == 0)
+    record = store.show_run(home, run_id)
+    assert record["outcome"] == outcome
+    result, = record["verifications"]
+    assert result["scope"] == ("partial" if partial else "full")
+    assert "Private recipe" not in json.dumps(result)
+
+
+def test_verification_requires_the_owning_workspace_and_profile(tmp_path, capsys):
+    from agent import exploration_store as store
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    home = get_hermes_home()
+    run_id = store.create_run(home, tmp_path)
+    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None)
+    other = tmp_path / "other"
+    other.mkdir()
+    assert run_verify_command(make_args(other, exploration_run=run_id)) == 2
+    assert "workspace does not match" in capsys.readouterr().err
+    token = set_hermes_home_override(other)
+    try:
+        assert run_verify_command(make_args(tmp_path, exploration_run=run_id)) == 2
+        assert "No capture with that ID in this profile" in capsys.readouterr().err
+    finally:
+        reset_hermes_home_override(token)
+    assert store.show_run(home, run_id)["verifications"] == []
+    assert run_verify_command(make_args(tmp_path, exploration_run=run_id, json=True)) == 1
+    record = store.show_run(home, run_id)
+    assert record["outcome"] == "unknown"
+    assert record["verifications"][0]["scope"] == "unavailable"
+
+
+def test_full_verification_timeout_remains_unknown(tmp_path, monkeypatch, capsys):
+    from agent import exploration_store as store
+    from agent.verify.runner import PhaseResult, VerifyResult
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    run_id = store.create_run(home, tmp_path)
+    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None)
+    (tmp_path / "go.mod").write_text("module example\n", encoding="utf-8")
+    timed_out = VerifyResult("tests", [PhaseResult("test", "private command", None, 1, "private output", timed_out=True)])
+    monkeypatch.setattr("agent.verify.run_verify", lambda *_args, **_kwargs: timed_out)
+    assert run_verify_command(make_args(tmp_path, exploration_run=run_id, json=True)) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    result, = store.show_run(home, run_id)["verifications"]
+    assert result["scope"] == "full"
+    assert result["outcome"] == "unknown"

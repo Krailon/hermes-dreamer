@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
+from agent.exploration_capture import mark_retry, record_backtrack
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
@@ -287,6 +288,7 @@ def _content_filter_fallback(st: _Trunc, _retry: TurnRetryState) -> Optional[Tru
         # Roll partial content back to the last clean turn so the fallback gets a
         # coherent continuation point; unmark survivors (their text left the partial).
         if st.truncated_response_parts:
+            record_backtrack()
             st.messages = agent._get_messages_up_to_last_assistant(st.messages)
         for _frag in st.messages:
             if isinstance(_frag, dict):
@@ -418,6 +420,8 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
         agent._ephemeral_max_output_tokens = boosted_output_cap(
             agent, agent._requested_output_cap_from_api_kwargs(api_kwargs), n
         )
+        record_backtrack()
+        mark_retry()
         return st.done("continue")  # don't append the broken response
     agent._flush_status_buffer()
     _failure = FailoverReason.timeout.value if st.is_stub else "truncated"
@@ -539,6 +543,7 @@ def recover_from_truncation(
 
     if len(messages) > 1:
         agent._vprint(f"{agent.log_prefix}   ⏪ Rolling back to last complete assistant turn", diagnostic=True)
+        record_backtrack()
         return st.end_turn(
             _TRUNCATED_FINAL, result_messages=agent._get_messages_up_to_last_assistant(messages)
         )
