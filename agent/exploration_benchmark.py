@@ -7,17 +7,19 @@ from typing import Any, Literal
 BENCHMARK_SCHEMA_VERSION = 1
 
 Outcome = Literal["pass", "fail", "unknown"]
+AttemptKind = Literal["start", "refine"]
 
 
 @dataclass(frozen=True)
 class BenchmarkAttempt:
     attempt_id: str
     parent_id: str | None
-    kind: Literal["start", "refine"]
+    kind: AttemptKind
     outcome: Outcome
     elapsed_ms: int
     api_calls: int | None
     total_tokens: int | None
+    refinable: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -36,3 +38,76 @@ class BenchmarkRun:
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema_version": BENCHMARK_SCHEMA_VERSION, **asdict(self)}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "BenchmarkRun":
+        if not isinstance(data, dict) or type(data.get("schema_version")) is not int:
+            raise ValueError("Expected a versioned benchmark collection.")
+        if data["schema_version"] != BENCHMARK_SCHEMA_VERSION:
+            raise ValueError("Unsupported benchmark collection schema version.")
+        requested = _count(data.get("requested_tasks"), "requested_tasks")
+        trees = data.get("trees")
+        if not isinstance(trees, list) or not 0 < len(trees) <= requested:
+            raise ValueError("A collection must contain completed task trees within its requested task count.")
+        if type(data.get("seed")) is not int:
+            raise ValueError("Benchmark seed must be an integer.")
+        parsed = tuple(_parse_tree(tree) for tree in trees)
+        if len({tree.task_id for tree in parsed}) != len(parsed):
+            raise ValueError("Duplicate benchmark task IDs.")
+        return cls(_identifier(data.get("run_id"), "run_id"), data["seed"], requested, parsed)
+
+
+def _identifier(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Benchmark {field} must be a nonempty string.")
+    return value
+
+
+def _count(value: Any, field: str) -> int:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"Benchmark {field} must be a nonnegative integer.")
+    return value
+
+
+def _optional_count(data: dict[str, Any], field: str) -> int | None:
+    value = data.get(field)
+    return None if value is None else _count(value, field)
+
+
+def _parse_attempt(data: Any) -> BenchmarkAttempt:
+    if not isinstance(data, dict):
+        raise ValueError("Expected a benchmark attempt object.")
+    kind, outcome = data.get("kind"), data.get("outcome")
+    parent, refinable = data.get("parent_id"), data.get("refinable")
+    if kind not in ("start", "refine") or outcome not in ("pass", "fail", "unknown"):
+        raise ValueError("Unknown benchmark attempt kind or outcome.")
+    if kind == "start":
+        if parent is not None or (refinable is not None and type(refinable) is not bool):
+            raise ValueError("A start can declare refinement eligibility and has no parent.")
+    else:
+        parent = _identifier(parent, "parent_id")
+        if refinable is not None:
+            raise ValueError("A refinement cannot have another refinement.")
+    return BenchmarkAttempt(
+        _identifier(data.get("attempt_id"), "attempt_id"), parent, kind, outcome,
+        _count(data.get("elapsed_ms"), "elapsed_ms"), _optional_count(data, "api_calls"),
+        _optional_count(data, "total_tokens"), refinable,
+    )
+
+
+def _parse_tree(data: Any) -> BenchmarkTree:
+    if not isinstance(data, dict) or not isinstance(data.get("attempts"), list) or len(data["attempts"]) > 4:
+        raise ValueError("Expected a benchmark tree with up to four recorded attempts.")
+    attempts = tuple(_parse_attempt(attempt) for attempt in data["attempts"])
+    starts = {attempt.attempt_id: attempt for attempt in attempts if attempt.kind == "start"}
+    if len(starts) > 2 or len({attempt.attempt_id for attempt in attempts}) != len(attempts):
+        raise ValueError("A benchmark tree allows two starts and requires unique attempt IDs.")
+    parents = set()
+    for attempt in attempts:
+        if attempt.kind == "refine":
+            parent = starts.get(attempt.parent_id)
+            if parent is None or parent.refinable is False or parent.attempt_id in parents:
+                raise ValueError("Each refinement must link to a different eligible start.")
+            parents.add(parent.attempt_id)
+    return BenchmarkTree(_identifier(data.get("task_id"), "task_id"),
+                         _identifier(data.get("verifier_version"), "verifier_version"), attempts)
