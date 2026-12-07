@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from agent.exploration_capture import record_tool_round
 from agent.message_metadata import append_message
 from agent.message_sanitization import normalize_provider_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
@@ -178,6 +179,7 @@ def run_tool_round(
     maybe_prepare(agent, messages, origin="tool-batch")
 
     agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    record_tool_round(len(assistant_message.tool_calls or ()))
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)

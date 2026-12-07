@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -16,8 +17,20 @@ def run_verify_command(args) -> int:
         print(f"error: not a directory: {root}", file=sys.stderr)
         return 2
 
+    target = None
+    if run_id := getattr(args, "exploration_run", None):
+        from hermes_cli.exploration_cmd import VerificationTarget
+
+        try:
+            target = VerificationTarget.resolve(run_id, root)
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            print(f"Exploration verification target unavailable: {exc}", file=sys.stderr)
+            return 2
+
     recipe, source = load_or_detect(root)
     if recipe is None:
+        if target is not None:
+            target.record(None, scope="unavailable")
         if args.json:
             print(json.dumps({"ok": False, "error": "no-recipe", "root": str(root)}))
         else:
@@ -40,6 +53,8 @@ def run_verify_command(args) -> int:
             print(f"Saved manifest: {path}")
 
     if args.detect_only:
+        if target is not None:
+            target.record(None, scope="partial")
         print(json.dumps({"source": source, "recipe": recipe.to_dict()}, indent=None if args.json else 2))
         return 0
 
@@ -50,6 +65,8 @@ def run_verify_command(args) -> int:
     )
 
     _record_evidence(root, recipe, result, partial=bool(phases or args.skip_start))
+    if target is not None:
+        target.record(result, scope="partial" if phases or args.skip_start else "full")
 
     if args.json:
         payload = result.to_dict()

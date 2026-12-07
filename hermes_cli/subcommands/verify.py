@@ -1,12 +1,9 @@
 """``hermes verify`` subcommand parser.
 
-Follows the pattern of ``hermes_cli/subcommands/doctor.py``: parser built
-here, handler injected to avoid importing ``main``.
+Load the verification runner only when the command is invoked.
 """
 
 from __future__ import annotations
-
-from typing import Callable
 
 from hermes_cli.subcommands._shared import add_json_flag
 
@@ -16,7 +13,13 @@ DEFAULT_PHASE_TIMEOUT = 600.0
 DEFAULT_READY_TIMEOUT = 60.0
 
 
-def build_verify_parser(subparsers, *, cmd_verify: Callable) -> None:
+def _verify(args) -> None:
+    from hermes_cli.verify_cmd import run_verify_command
+
+    raise SystemExit(run_verify_command(args))
+
+
+def build_verify_parser(subparsers) -> None:
     """Attach the ``verify`` subcommand to ``subparsers``."""
     verify_parser = subparsers.add_parser(
         "verify", help="Detect a project's run recipe and smoke-test it",
@@ -32,6 +35,7 @@ def build_verify_parser(subparsers, *, cmd_verify: Callable) -> None:
     verify_parser.add_argument(
         "--save", action="store_true",
         help="Save the recipe as .hermes/environment.json in the project")
+    verify_parser.add_argument("--exploration-run", metavar="RUN_ID", help="Attach this check to an exploration capture")
     verify_parser.add_argument(
         "--skip-start", action="store_true",
         help="Run command phases but skip starting the app / readiness poll")
@@ -47,4 +51,4 @@ def build_verify_parser(subparsers, *, cmd_verify: Callable) -> None:
         "--ready-timeout", type=float, default=DEFAULT_READY_TIMEOUT,
         help=f"Readiness poll timeout in seconds (default: {DEFAULT_READY_TIMEOUT:.0f})")
     add_json_flag(verify_parser, "Emit a machine-readable JSON result")
-    verify_parser.set_defaults(func=cmd_verify)
+    verify_parser.set_defaults(func=_verify)

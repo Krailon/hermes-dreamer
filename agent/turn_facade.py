@@ -69,6 +69,7 @@ class TurnFacadeMixin:
         from agent.aux_accounting import reset_accounting_context, set_accounting_context
         from agent.auxiliary_client import scoped_runtime_main
         from agent.conversation_loop import run_conversation
+        from agent.exploration_capture import exploration_turn, finish_turn
         from agent.message_metadata import data_use_requirement
         from agent.portal_tags import (
             reset_affinity_scope, reset_conversation_context, set_affinity_scope,
@@ -172,7 +173,8 @@ class TurnFacadeMixin:
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
                   bind_session_data_use(data_use_requirement(conversation_history)),
-                  bind_terminal_task(effective_task_id)):
+                  bind_terminal_task(effective_task_id),
+                  exploration_turn(self, relay_turn_cwd or relay_session_cwd) as exploration):
                 try:
                     if lease is not None:
                         lease.start()
@@ -187,6 +189,7 @@ class TurnFacadeMixin:
                         title_user_message=title_user_message,
                         prelude=prelude,
                     )
+                    finish_turn(exploration, result)
                 finally:
                     # Post-loop relay/task finalization must not receive a late refresh interrupt;
                     # the interrupt clear itself waits for the thread join in the outer finally.

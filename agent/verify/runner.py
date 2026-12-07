@@ -74,6 +74,7 @@ class VerifyResult:
     recipe_name: str
     phases: list[PhaseResult] = field(default_factory=list)
     readiness: ReadinessResult | None = None
+    execution_blocked: bool = False
 
     @property
     def ok(self) -> bool:
@@ -239,6 +240,7 @@ def run_verify(
     if recipe.kind == "compose" and mutating:
         reason = _compose_live_state_reason(root)
         if reason:
+            result.execution_blocked = True
             result.phases.append(PhaseResult(
                 phase="build", command=recipe.build[0] if recipe.build else "docker compose build",
                 exit_code=1, duration=0.0, output_tail=(
