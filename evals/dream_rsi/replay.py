@@ -1,60 +1,31 @@
 """Offline evaluation over the attempts reached by a benchmark policy."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from agent.exploration_benchmark import AttemptKind, BenchmarkAttempt, BenchmarkRun, BenchmarkTree, Outcome
+from agent.exploration_benchmark import ATTEMPT_BUDGETS, BenchmarkAttempt, BenchmarkRun, BenchmarkTree
 
 from .policy import INCUMBENT, Policy
-
-
-BUDGETS = (1, 2, 3, 4)
-
-
-@dataclass(frozen=True)
-class Probe:
-    kind: AttemptKind
-    observation: BenchmarkAttempt | None
-
-
-@dataclass(frozen=True)
-class PathResult:
-    visited: tuple[BenchmarkAttempt, ...]
-    missing_kind: AttemptKind | None = None
-
-    @property
-    def outcome(self) -> Outcome | None:
-        if self.missing_kind is not None:
-            return None
-        if any(attempt.outcome == "pass" for attempt in self.visited):
-            return "pass"
-        if self.visited and all(attempt.outcome == "fail" for attempt in self.visited):
-            return "fail"
-        return "unknown"
+from .search import PathResult, Probe, search
 
 
 def replay_tree(tree: BenchmarkTree, policy: Policy, budget: int) -> PathResult:
-    starts = [Probe("start", attempt) for attempt in tree.attempts if attempt.kind == "start"]
-    starts.extend(Probe("start", None) for _ in range(2 - len(starts)))
+    starts = [attempt for attempt in tree.attempts if attempt.kind == "start"]
     refinements = {attempt.parent_id: attempt for attempt in tree.attempts if attempt.kind == "refine"}
-    frontier = starts
-    visited = []
-    has_pass = False
-    for remaining in range(budget, 0, -1):
-        action = policy.select(remaining=remaining, has_pass=has_pass, available=tuple(probe.kind for probe in frontier))
-        if action == "stop":
-            break
-        index = next(i for i, probe in enumerate(frontier) if probe.kind == action)
-        observation = frontier.pop(index).observation
-        if observation is None:
-            return PathResult(tuple(visited), action)
-        visited.append(observation)
-        has_pass = has_pass or observation.outcome == "pass"
-        child = refinements.get(observation.attempt_id)
-        if observation.refinable is True or child is not None:
-            frontier.append(Probe("refine", child))
-    return PathResult(tuple(visited))
+
+    def observe(probe: Probe) -> BenchmarkAttempt | None:
+        if probe.parent_id is not None:
+            return refinements.get(probe.parent_id)
+        if probe.branch >= len(starts):
+            return None
+        start = starts[probe.branch]
+        if start.refinable is None and start.attempt_id in refinements:
+            # Older collections establish eligibility by the existence of a recorded child.
+            return replace(start, refinable=True)
+        return start
+
+    return search(policy, budget, observe)
 
 
 def _metrics(paths: list[PathResult]) -> dict[str, Any]:
@@ -112,7 +83,7 @@ def _paired_metrics(pairs: list[Pair]) -> dict[str, int]:
 
 def compare(run: BenchmarkRun, policy: Policy) -> dict[str, Any]:
     budgets = []
-    for budget in BUDGETS:
+    for budget in ATTEMPT_BUDGETS:
         pairs = [Pair(tree.task_id, replay_tree(tree, INCUMBENT, budget), replay_tree(tree, policy, budget))
                  for tree in run.trees]
         budgets.append({

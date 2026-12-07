@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 import json
 
-from agent.exploration_benchmark import BenchmarkRun
+from agent.exploration_benchmark import BenchmarkExecution, BenchmarkRun
 
 from .policy import INCUMBENT, MAX_RULES, POLICY_SCHEMA_VERSION, Policy, fingerprint
 from .replay import compare
@@ -23,13 +23,37 @@ def read_json(path: Path) -> Any:
 def load_policy(path: Path) -> Policy:
     data = read_json(path)
     if isinstance(data, dict) and data.get("kind") == "dream-rsi-learning-report":
-        if type(data.get("schema_version")) is not int or data["schema_version"] != LEARNING_REPORT_SCHEMA_VERSION:
-            raise ValueError("Unsupported learning report schema version.")
-        policy = Policy.from_dict(data.get("selected_policy"))
-        if policy.digest != data.get("selected_policy_hash"):
-            raise ValueError("Selected policy hash does not match the learning report.")
-        return policy
+        return _report_policy(data)
     return Policy.from_dict(data)
+
+
+def _report_policy(data: dict[str, Any]) -> Policy:
+    if type(data.get("schema_version")) is not int or data["schema_version"] != LEARNING_REPORT_SCHEMA_VERSION:
+        raise ValueError("Unsupported learning report schema version.")
+    policy = Policy.from_dict(data.get("selected_policy"))
+    if policy.digest != data.get("selected_policy_hash"):
+        raise ValueError("Selected policy hash does not match the learning report.")
+    return policy
+
+
+def load_live_policy(path: Path, holdout: BenchmarkRun, budget: int) -> tuple[Policy, BenchmarkExecution]:
+    report = read_json(path)
+    if not isinstance(report, dict) or report.get("kind") != "dream-rsi-learning-report":
+        raise ValueError("Live benchmark execution requires a learning report.")
+    policy = _report_policy(report)
+    if policy == INCUMBENT or report.get("selection_reason") != "holdout_improvement":
+        raise ValueError("The learning report must select an improved candidate.")
+    holdout_hash = fingerprint(holdout.to_dict())
+    fingerprints = report.get("cohort_fingerprints")
+    if not isinstance(fingerprints, dict) or fingerprints.get("holdout") != holdout_hash:
+        raise ValueError("The holdout collection fingerprint does not match the learning report.")
+    evidence = compare(holdout, policy)
+    if _holdout_reason(evidence) != "holdout_improvement" or report.get("holdout") != evidence:
+        raise ValueError("Recomputed holdout evidence does not confirm the reported improvement.")
+    budget_evidence = next(row for row in evidence["budgets"] if row["budget"] == budget)
+    if budget_evidence["incumbent"]["unsupported_tasks"] or budget_evidence["candidate"]["unsupported_tasks"]:
+        raise ValueError("The candidate and incumbent need full holdout replay support at the requested budget.")
+    return policy, BenchmarkExecution(policy.digest, holdout_hash, budget)
 
 
 def _training_sample(train: BenchmarkRun) -> list[list[dict[str, Any]]]:
@@ -93,6 +117,12 @@ def _regresses(evidence: dict[str, Any]) -> bool:
     return bool(evidence["paired"]["verified_losses"] or evidence["paired"]["newly_unscored"])
 
 
+def _holdout_reason(evidence: dict[str, Any]) -> str:
+    if _regresses(evidence):
+        return "holdout_regression"
+    return "holdout_improvement" if _rank(evidence) > (0, 0) else "no_holdout_improvement"
+
+
 def _rank_proposals(proposals: list[Any], train: BenchmarkRun) -> tuple[Policy, list[dict[str, Any]]]:
     winner = INCUMBENT
     best_rank = (0, 0)
@@ -131,12 +161,8 @@ def learn(train: BenchmarkRun, holdout: BenchmarkRun) -> dict[str, Any]:
     evidence = compare(holdout, winner)
     if winner == INCUMBENT:
         reason = generation_error or "incumbent_won_training"
-    elif _regresses(evidence):
-        reason = "holdout_regression"
-    elif _rank(evidence) <= (0, 0):
-        reason = "no_holdout_improvement"
     else:
-        reason = "holdout_improvement"
+        reason = _holdout_reason(evidence)
     selected = winner if reason == "holdout_improvement" else INCUMBENT
     return {
         "kind": "dream-rsi-learning-report",
