@@ -101,11 +101,21 @@ The ordering below is a proposed engineering sequence, not an assertion that eve
 
 ### Phase 0 — Audit and establish a baseline
 
-- [ ] Inspect the actual branch, foundation tag (if present), commit history, repository instructions, replay seam, event schemas, and relevant tests.
-- [ ] Compare the imported PR with official upstream `main`; assess integration conflicts before changing behavior.
-- [ ] Run the existing targeted tests and the relevant baseline test suite; document pre-existing failures separately from new regressions.
-- [ ] Map existing extension points and document which roadmap features are already implemented, partial, or absent.
-- [ ] Review the official Dream-RSI research code and identify reusable concepts, adapters, and applicable license obligations.
+- [x] Inspect the actual branch, foundation tag (if present), commit history, repository instructions, replay seam, event schemas, and relevant tests.
+- [x] Compare the imported PR with official upstream `main` and assess integration conflicts before changing behavior.
+- [x] Run the existing targeted tests and the relevant baseline test suite and document any pre-existing failures.
+- [x] Map existing extension points and document which roadmap features are already implemented, partial, or absent.
+- [x] Review the official Dream-RSI research code and identify reusable concepts, adapters, and applicable license obligations.
+
+The audit confirmed `dream-rsi-foundation` at `ccc8572006`. A comparison with the local
+`upstream/main` snapshot (`ada538d862`) found a conflict in `agent/trajectory.py` around upstream's
+redaction before trajectory persistence. We kept the current fork base and noted that the next
+upstream sync needs to preserve that redaction.
+
+The Linux baseline passed 15 foundation tests and 134 adjacent tests covering verification, turn
+finalization, retry, budgets, and delegation. The full repository suite was outside the baseline run.
+The research review identified frozen discovery trees and a shared live and replay decision
+interface as concepts to implement natively in Hermes, without importing Google code or datasets.
 
 ### Phase 1 — Improve observability and verification
 
