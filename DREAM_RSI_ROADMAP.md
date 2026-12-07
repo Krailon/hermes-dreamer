@@ -28,8 +28,8 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Trajectory capture and persistence | Implemented | Capture historical agent execution and exploration events for offline analysis. |
 | Offline replay simulator | Implemented — initial scope | Replay recorded decisions without additional LLM calls; identify unsupported counterfactuals. |
 | Bounded exploration policy interface | Implemented — initial scope | Introduce a constrained policy seam for exploration decisions; initial coverage is primarily continue/stop. |
-| Rich branching and delegation capture | To implement | Record branches, retries, backtracking, delegation, parent/child relationships and their results. |
-| Task-level outcome verification | To implement | Expand explicit, task-appropriate verifier coverage; distinguish verified results from unknown outcomes. |
+| Rich branching and delegation capture | Partial | The benchmark records independent starts and linked refinements. Live delegation, retries, and backtracking remain to be instrumented. |
+| Task-level outcome verification | Partial | The benchmark independently checks exact integer answers and preserves unknowns. Other task verifiers remain to be added. |
 | Counterfactual policy evaluation expansion | To implement | Evaluate alternative policies over recorded exploration trees while reporting coverage and uncertainty. |
 | LLM-driven candidate policy generation | To implement | Generate candidate exploration policies from accumulated, verified experience. |
 | Policy sandbox and validation | To implement | Run candidate policies in an isolated environment with constrained inputs, outputs and resources. |
@@ -112,6 +112,27 @@ The ordering below is a proposed engineering sequence, not an assertion that eve
 - [ ] Extend discovery-tree capture to represent branching, delegation, retries, backtracking and outcomes.
 - [ ] Add explicit task-level verifiers and preserve unknown outcomes.
 - [ ] Add schema compatibility, privacy and instrumentation tests.
+
+#### Benchmark collection milestone
+
+From the source checkout with the Hermes development environment active, run:
+
+```bash
+python -m evals.dream_rsi collect --seed 0 --tasks 1 --output dream-rsi-run.json
+```
+
+The collector resolves the configured Hermes route, with optional `--provider` and `--model`
+overrides, and runs synthetic arithmetic tasks in temporary benchmark sessions. Each task gets two
+independent starts and one refinement per usable integer answer. It checkpoints completed task trees
+to the requested new JSON file. The records in `agent/exploration_benchmark.py` contain identifiers,
+parent links, verifier outcomes, and available usage measurements. The legacy trajectory sidecar and
+v1 replay contract remain independent of this benchmark format.
+
+`tests/agent/test_exploration_benchmark.py` exercises the command through the real Hermes runtime
+with a local scripted provider. It checks refinement links, pass/fail/unknown outcomes, usage,
+metadata-only output, and isolation from regular agent runs. The Linux regression run passed 151
+tests across the collector, foundation, and adjacent runtime suites. This milestone covers collection
+only. Reachable-path replay, learned policy execution, and production session capture are future work.
 
 ### Phase 2 — Expand offline policy evaluation
 
