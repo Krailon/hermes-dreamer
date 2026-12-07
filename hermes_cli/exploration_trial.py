@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic
 
-from agent.exploration_retry_policy import RetryPolicy, trial_turn
+from agent.exploration_retry_policy import RetryPolicy, agent_route_identity, retry_settings, route_identity, trial_turn
 from hermes_cli.exploration_analysis import read_json
 from hermes_cli.exploration_trial_sandbox import TrialDocker
 
@@ -46,6 +46,15 @@ class TrialManifest:
     image: str
     tasks: list[Task]
     budgets: dict[str, int]
+
+
+@dataclass(frozen=True)
+class TrialSetup:
+    docker: TrialDocker
+    route: dict
+    identity: dict
+    profile_settings: dict
+    deployment: bool
 
 
 def _strings(value: dict, limits: dict[str, int]) -> None:
@@ -90,7 +99,10 @@ def _read_task(raw: object, directory: Path) -> Task:
 
 
 def read_candidate(path: Path) -> RetryPolicy:
-    report = read_json(path)
+    return learning_candidate(read_json(path))
+
+
+def learning_candidate(report: object) -> RetryPolicy:
     if (not isinstance(report, dict) or type(report.get("version")) is not int or report["version"] != 1
             or report.get("kind") != "runtime-retry-learning"):
         raise ValueError("Expected a version 1 runtime retry learning report.")
@@ -118,8 +130,8 @@ def _snapshot(task: Task, archive: Path) -> None:
         raise ValueError(f"Could not archive the pinned commit for trial task {task.id}.")
 
 
-def _run_agent(task: Task, docker: TrialDocker, workspace: str, route: dict, manifest: TrialManifest,
-               profile_settings: dict, policy: RetryPolicy | None, home: Path) -> dict:
+def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialManifest, policy: RetryPolicy | None,
+               comparator: RetryPolicy | None, home: Path) -> dict:
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from gateway.session_context import scoped_current_session_id
     from hermes_cli.config import atomic_config_replace
@@ -129,6 +141,7 @@ def _run_agent(task: Task, docker: TrialDocker, workspace: str, route: dict, man
 
     closed = Event()
     command_lock = Lock()
+    route = setup.route
 
     def terminal(args: dict, **_kwargs) -> str:
         command = args.get("command")
@@ -137,7 +150,7 @@ def _run_agent(task: Task, docker: TrialDocker, workspace: str, route: dict, man
         with command_lock:
             if closed.is_set():
                 return json.dumps({"error": "The trial arm has finished."})
-            result = docker.run(workspace, command, timeout=manifest.budgets["command_seconds"])
+            result = setup.docker.run(workspace, command, timeout=manifest.budgets["command_seconds"])
         if result.exit_code is None:
             return json.dumps({"error": "The sandbox command timed out or could not complete."})
         return json.dumps({"returncode": result.exit_code, "output": result.output})
@@ -146,7 +159,7 @@ def _run_agent(task: Task, docker: TrialDocker, workspace: str, route: dict, man
     home_token = set_hermes_home_override(home)
     secret_token = set_secret_scope({}, profile_home=str(home))
     try:
-        atomic_config_replace(home / "config.yaml", profile_settings)
+        atomic_config_replace(home / "config.yaml", setup.profile_settings)
         scope = registry.current_scope_key()
         registry.register(name=_TOOL, toolset=_TOOL, schema=_TOOL_SCHEMA, handler=terminal, scope=scope)
         try:
@@ -156,9 +169,8 @@ def _run_agent(task: Task, docker: TrialDocker, workspace: str, route: dict, man
                 enabled_toolsets=[_TOOL], quiet_mode=True, skip_context_files=True, skip_memory=True,
                 skip_background_review=True, fallback_model={}, max_iterations=manifest.budgets["max_iterations"],
                 run_budget_seconds=manifest.budgets["turn_seconds"],
-            )) as agent, trial_turn(agent, policy) as observations:
-                if (agent.valid_tool_names != {_TOOL} or agent.api_mode != route["api_mode"]
-                        or agent.provider != route["provider"] or agent.model != manifest.model):
+            )) as agent, trial_turn(agent, policy, comparator, route=setup.identity if setup.deployment else None) as observations:
+                if agent.valid_tool_names != {_TOOL} or agent_route_identity(agent) != setup.identity:
                     raise ValueError("The trial agent could not bind its restricted sandbox tool and pinned route.")
                 started = monotonic()
                 result = agent.run_conversation(task.prompt)
@@ -184,7 +196,7 @@ def _verification(exit_code: int | None) -> str:
     return "pass" if exit_code == 0 else "fail"
 
 
-def _recommendation(pairs: list[dict]) -> dict:
+def trial_recommendation(pairs: list[dict]) -> dict:
     base_requests = sum(pair["baseline"]["root_harness_requests"] for pair in pairs)
     candidate_requests = sum(pair["candidate"]["root_harness_requests"] for pair in pairs)
     unknown = [pair["task_id"] for pair in pairs if any(pair[arm]["outcome"] == "unknown" for arm in ("baseline", "candidate"))]
@@ -196,7 +208,7 @@ def _recommendation(pairs: list[dict]) -> dict:
             "baseline_requests": base_requests, "candidate_requests": candidate_requests}
 
 
-def run_trial(manifest: TrialManifest, policy: RetryPolicy) -> dict:
+def prepare_trial(manifest: TrialManifest, *, deployment: bool = False) -> TrialSetup:
     from agent.safe_worker_policy import safe_worker_enabled
     from hermes_cli.config import load_config_readonly
     from hermes_cli.managed_scope import pinned_terminal_backend
@@ -207,32 +219,56 @@ def run_trial(manifest: TrialManifest, policy: RetryPolicy) -> dict:
     docker = TrialDocker(manifest.image)
     config = load_config_readonly()
     agent_config = config.get("agent")
-    retry_settings = {key: agent_config[key] for key in ("api_max_retries", "auto_recovery_cycles")
-                      if isinstance(agent_config, dict) and key in agent_config}
+    attempts, recovery = retry_settings(agent_config if isinstance(agent_config, dict) else {})
+    model_config = config.get("model")
+    streaming_setting = model_config.get("streaming", True) if isinstance(model_config, dict) else True
+    streaming = deployment and str(streaming_setting).strip().lower() not in {"false", "0", "no", "off"}
     profile_settings = {
-        "model": {"streaming": False},
-        "agent": {"environment_probe": False, **retry_settings},
+        "model": {"streaming": streaming},
+        "agent": {"environment_probe": False, "api_max_retries": attempts, "auto_recovery_cycles": recovery},
         "tools": {"tool_search": {"enabled": "off"}},
     }
     route = resolve_runtime_provider(requested=manifest.provider, target_model=manifest.model)
-    if route.get("api_mode") != "chat_completions" or not route.get("base_url"):
+    identity = route_identity(route.get("provider"), manifest.model, route.get("api_mode"), route.get("base_url"),
+                              streaming=streaming, attempts=attempts, recovery=recovery)
+    if identity is None:
         raise ValueError("Paired trials require an OpenAI-compatible chat-completions provider route.")
+    return TrialSetup(docker, route, identity, profile_settings, deployment)
+
+
+def _run_pair(task: Task, manifest: TrialManifest, setup: TrialSetup, root: Path, index: int,
+              policy: RetryPolicy, baseline: RetryPolicy | None) -> dict:
+    order = ["baseline", "candidate"] if index % 2 == 0 else ["candidate", "baseline"]
+    pair = {"task_id": task.id, "commit": task.commit, "order": order}
+    archive = root / f"source-{index}.tar"
+    for arm in order:
+        primary, comparator = (policy, baseline) if arm == "candidate" else (baseline, policy)
+        with setup.docker.workspace() as workspace:
+            setup.docker.seed(workspace, archive)
+            metrics = _run_agent(task, setup, workspace, manifest, primary, comparator, root / f"{index}-{arm}")
+            result = setup.docker.run(workspace, task.verifier, timeout=manifest.budgets["verify_seconds"])
+            pair[arm] = {**metrics, "outcome": _verification(result.exit_code), "verifier_exit_code": result.exit_code}
+    return pair
+
+
+def run_trial(manifest: TrialManifest, policy: RetryPolicy, *, baseline: RetryPolicy | None = None,
+              setup: TrialSetup | None = None, completed: dict | None = None, on_pair=None) -> dict:
+    setup = setup or prepare_trial(manifest)
+    completed = completed or {}
     pairs = []
     with TemporaryDirectory(prefix="hermes-exploration-") as directory:
         root = Path(directory)
         for index, task in enumerate(manifest.tasks):
-            _snapshot(task, root / f"source-{index}.tar")
+            if task.id not in completed:
+                _snapshot(task, root / f"source-{index}.tar")
         for index, task in enumerate(manifest.tasks):
-            order = ["baseline", "candidate"] if index % 2 == 0 else ["candidate", "baseline"]
-            pair = {"task_id": task.id, "commit": task.commit, "order": order}
-            for arm in order:
-                with docker.workspace() as workspace:
-                    docker.seed(workspace, root / f"source-{index}.tar")
-                    metrics = _run_agent(task, docker, workspace, route, manifest, profile_settings,
-                                         policy if arm == "candidate" else None, root / f"{index}-{arm}")
-                    result = docker.run(workspace, task.verifier, timeout=manifest.budgets["verify_seconds"])
-                    pair[arm] = {**metrics, "outcome": _verification(result.exit_code), "verifier_exit_code": result.exit_code}
+            if task.id in completed:
+                pairs.append(completed[task.id])
+                continue
+            pair = _run_pair(task, manifest, setup, root, index, policy, baseline)
             pairs.append(pair)
-    return {"version": 1, "kind": "runtime-retry-trial", "policy": policy.as_json(), "image": docker.image,
-            "provider": route["provider"], "model": manifest.model, "budgets": manifest.budgets,
-            "pairs": pairs, "recommendation": _recommendation(pairs)}
+            if on_pair is not None and not on_pair(pair):
+                break
+    return {"version": 1, "kind": "runtime-retry-trial", "policy": policy.as_json(), "image": setup.docker.image,
+            "provider": setup.route["provider"], "model": manifest.model, "budgets": manifest.budgets,
+            "pairs": pairs, "recommendation": trial_recommendation(pairs)}

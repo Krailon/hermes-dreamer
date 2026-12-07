@@ -170,7 +170,7 @@ def test_legacy_capture_stays_readable_and_incomplete_gates_never_score(tmp_path
     assert legacy["candidate"]["outcome"] == "unknown"
 
     run_id = store.create_run(tmp_path, None)
-    assert store.show_run(tmp_path, "legacy")["schema_version"] == 2
+    assert store.show_run(tmp_path, "legacy")["schema_version"] == store.SCHEMA_VERSION
     assert evaluate_run(store.show_run(tmp_path, "legacy"), RetryPolicy(1)) == legacy
     store.append_event(tmp_path, run_id, "request", "root", None, "continue")
     store.append_event(tmp_path, run_id, "stop", "root", "request", "stop")
@@ -179,6 +179,30 @@ def test_legacy_capture_stays_readable_and_incomplete_gates_never_score(tmp_path
     incomplete = evaluate_run(store.show_run(tmp_path, run_id), RetryPolicy(1))
     assert incomplete["coverage"] == "incomplete"
     assert incomplete["candidate"]["root_harness_requests"] is None
+
+
+def test_v2_retry_decisions_survive_deployment_metadata_migration(tmp_path):
+    import time
+
+    with closing(sqlite3.connect(tmp_path / "exploration.sqlite3")) as conn, conn:
+        for statement in (*store._SCHEMA, *store._RETRY_SCHEMA):
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version=2")
+        conn.execute("INSERT INTO settings VALUES(1, ?)", (b"local-key",))
+        conn.execute("INSERT INTO runs(id,task_id,started,status,retry_decision_count) VALUES('v2','task',?,'failed',1)",
+                     (int(time.time()),))
+        conn.executemany("INSERT INTO events(id,run_id,branch_id,parent_id,action) VALUES(?,'v2','root',?,?)",
+                         [("request", None, "continue"), ("stop", "request", "stop")])
+        conn.execute("INSERT INTO retry_decisions(run_id,event_id,attempt,configured_limit,action) "
+                     "VALUES('v2','request',1,3,'retry')")
+
+    before = store.show_run(tmp_path, "v2")
+    assert before["schema_version"] == 2
+    store.create_run(tmp_path, None)
+    after = store.show_run(tmp_path, "v2")
+    assert after["schema_version"] == store.SCHEMA_VERSION
+    assert before["retry_decisions"] == after["retry_decisions"]
+    assert evaluate_run(after, RetryPolicy(1))["first_divergence"]["attempt"] == 1
 
 
 @pytest.mark.skipif(not os.environ.get("HERMES_TEST_DOCKER_IMAGE"), reason="requires a real Docker daemon and local image")

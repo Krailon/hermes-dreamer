@@ -13,7 +13,10 @@ def read_json(path: Path):
 
 
 def read_run_ids(path: Path) -> list[str]:
-    value = read_json(path)
+    return parse_run_ids(read_json(path))
+
+
+def parse_run_ids(value: object) -> list[str]:
     if not isinstance(value, list) or not 1 <= len(value) <= store.MAX_RUNS or any(
         not isinstance(run_id, str) or not run_id for run_id in value
     ) or len(set(value)) != len(value):

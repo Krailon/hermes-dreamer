@@ -1,5 +1,6 @@
 """Inspect, verify, and evaluate opt-in exploration captures."""
 
+from contextlib import redirect_stdout
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -36,6 +37,22 @@ def build_exploration_parser(subparsers) -> None:
     trial.add_argument("--tasks", required=True, type=Path, help="Versioned paired-trial task manifest JSON")
     trial.add_argument("--output", required=True, type=Path, help="Write the paired trial report here")
     trial.set_defaults(func=_trial)
+    deploy = commands.add_parser("deploy", help="Stage, activate, and monitor a profile retry policy")
+    rollout = deploy.add_subparsers(dest="deployment_command", required=True)
+    descriptions = {"stage": "Recheck a learning report against this profile's captures",
+                    "canary": "Measure a staged policy on fresh paired repository tasks",
+                    "promote": "Activate a policy with a passing canary", "status": "Show deployment state and audit history",
+                    "disable": "Return to configured retries", "rollback": "Restore the preceding policy",
+                    "monitor": "Compare the active policy with its predecessor on fresh tasks"}
+    for name, description in descriptions.items():
+        command = rollout.add_parser(name, help=description)
+        if name == "stage":
+            command.add_argument("--report", required=True, type=Path, help="Learning report JSON")
+        if name in {"canary", "promote"}:
+            command.add_argument("--candidate", required=True, help="Staged candidate ID")
+        if name in {"canary", "monitor"}:
+            command.add_argument("--tasks", required=True, type=Path, help="Paired-trial task manifest JSON")
+        command.set_defaults(func=_deploy)
 
 
 def _list(_args) -> None:
@@ -99,6 +116,36 @@ def _trial(args) -> None:
 def _distinct_output(output: Path, *inputs: Path) -> None:
     if any(output.resolve() == path.resolve() for path in inputs):
         raise ValueError("The report output path must differ from the input paths.")
+
+
+def _deploy(args) -> None:
+    from agent.exploration_deployment_store import open_registry
+    from hermes_cli import exploration_deploy as rollout
+    from hermes_cli.exploration_trial import read_manifest
+
+    home = get_hermes_home().resolve()
+    command = args.deployment_command
+    handlers = {
+        "stage": lambda registry: rollout.stage(registry, home, args.report),
+        "canary": lambda registry: rollout.canary(registry, args.candidate, read_manifest(args.tasks)),
+        "promote": lambda registry: rollout.promote(registry, args.candidate),
+        "status": rollout.status,
+        "disable": rollout.disable,
+        "rollback": rollout.rollback,
+        "monitor": lambda registry: rollout.monitor(registry, read_manifest(args.tasks)),
+    }
+    try:
+        with open_registry(home, create=command in {"stage", "disable"}) as registry:
+            if registry is None and command != "status":
+                raise ValueError("No retry policy has been staged in this profile.")
+            with redirect_stdout(sys.stderr):
+                result = handlers[command](registry)
+            print(json.dumps(result, indent=2))
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, RuntimeError, sqlite3.Error, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Exploration deployment failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 @dataclass(frozen=True)

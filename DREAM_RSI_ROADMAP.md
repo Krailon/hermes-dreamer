@@ -34,7 +34,7 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Runtime learning ranks two retry ceilings locally and replays the nomination on separate holdout captures. |
 | Policy sandbox and validation | Partial | The benchmark validates JSON rules and enforces its attempt budget in tool-free sessions. Runtime trials validate a bounded retry policy and confine repository tools and verification to disposable Docker workspaces. |
 | Shadow deployment and canary testing | Partial | The benchmark runs offline shadow and a resumable synthetic canary. Runtime paired trials compare an incumbent and candidate on operator-supplied repository tasks. |
-| Policy promotion and rollback | Partial | The benchmark registry requires explicit promotion and supports manual rollback and rollback on a verified monitoring regression. |
+| Policy promotion and rollback | Implemented — benchmark and runtime retry scope | The benchmark and profile-local retry registries require explicit promotion. Both support manual rollback and rollback on a verified paired monitoring regression. |
 | Automated recursive improvement cycle | Partial | The benchmark checkpoints collection through canary, then pauses for explicit promotion. The next cycle learns against the active policy. |
 
 Existing explicit verifier scores and replay coverage reporting should be preserved and extended. Unverified outcomes must not silently become successes or failures.
@@ -198,7 +198,7 @@ The fixture suite in `tests/agent/test_exploration_benchmark_replay.py` covers r
 cost accounting, compatibility, malformed proposals, cohort overlap, and holdout regression. The
 Linux run passed 23 targeted collector, replay, and foundation tests and all 14 repository checks.
 Candidate generation was verified through the Hermes auxiliary client with a local scripted provider.
-Broader Hermes activity capture and promotion remain future work.
+The runtime retry workflow below adds replay, nomination, and controlled activation for ordinary Hermes turns.
 
 ### Phase 3 — Introduce the modular optimizer
 
@@ -230,6 +230,7 @@ provider resolution.
 - [x] Implement offline shadow evaluation and bounded, resumable benchmark canaries.
 - [x] Require manual promotion, audit decisions, and support monitoring-triggered and manual rollback.
 - [x] Verify that disabling registered policies restores the built-in benchmark incumbent.
+- [x] Deploy a bounded retry policy to matching ordinary root turns with profile-local canary evidence and rollback.
 
 #### Controlled benchmark deployment milestone
 
@@ -260,9 +261,8 @@ fresh tasks and restore that predecessor on a verified lost pass. The audit hist
 operator decisions and automatic rollback.
 
 The Linux run passed 36 targeted tests and 14 repository checks. Scripted rollout tests cover
-interruption and resume, route pinning, promotion, disable-to-baseline, and rollback. Scheduled
-monitoring, automatic promotion, and regular-session deployment remain outside this benchmark
-milestone.
+interruption and resume, route pinning, promotion, disable-to-baseline, and rollback.
+See the runtime retry deployment workflow below for ordinary sessions.
 
 ### Phase 5 — Close the improvement loop
 
@@ -344,8 +344,43 @@ checkout. The optional `budgets` object overrides `max_iterations`, `turn_second
 The report records verifier outcomes, harness requests, tokens when available, turn time, and
 retry interventions. A recommendation requires known outcomes for both arms of every pair, no
 lost incumbent pass, at least one candidate intervention, and fewer total harness requests.
-The candidate runs only in its trial arm. The scripted CLI exercise covers both a request-saving
-candidate and rejection after a verified regression.
+The `trial` command executes the candidate in its own arm and produces an exploratory report.
+Deployment uses the canary command below to record evidence under operator control. The scripted
+CLI exercise covers both a request-saving candidate and rejection after a verified regression.
+
+#### Ordinary session retry policy deployment
+
+Use `learn` to produce `learning.json` and the repository-task manifest format above for the
+canary and monitoring cohorts. Run these commands in the profile that should receive the policy.
+`stage` prints the candidate `id`.
+
+```bash
+hermes exploration deploy stage --report learning.json
+hermes exploration deploy canary --candidate "$CANDIDATE_ID" --tasks canary.json
+hermes exploration deploy promote --candidate "$CANDIDATE_ID"
+hermes exploration deploy status
+hermes exploration deploy monitor --tasks monitor.json
+```
+
+Staging recomputes nomination and holdout replay from the profile's retained captures. The
+canary compares the stage against the current incumbent, using its own fresh tasks. Hermes
+records completed pairs in the profile's private registry and resumes them when invoked with
+the same manifest and settings. All pairs must have verified outcomes, the candidate must
+preserve every incumbent pass, and it must reach a differing retry decision while saving
+aggregate harness requests. Promotion requires an explicit operator command at the same
+incumbent revision.
+
+The promoted ceiling applies on the next eligible root turn across CLI, TUI, and gateway.
+Eligibility requires the same provider, model, HTTP endpoint, chat-completions transport,
+streaming setting, and retry and recovery limits as the canary, with a single provider route.
+A route change during the turn restores configured retries at the gate. Opt-in captures record
+the configured and effective limits and the applied policy ID at each retry decision.
+
+`monitor` uses fresh tasks with the canary's route, image, and budgets. It records unknown
+outcomes as inconclusive and restores the predecessor when the predecessor passes a task the
+active policy fails. `hermes exploration deploy rollback` restores the predecessor manually.
+`hermes exploration deploy disable` returns the profile to configured retries. A running turn
+keeps its policy snapshot and the next admitted turn reads the new deployment state.
 
 ## 6. Guidance for Codex
 
