@@ -408,21 +408,28 @@ def settle_unrecovered_error(
     # An attended session on the free model does not sit through a long cooldown: end the attempt
     # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.
     attempts_made = min(retry_count, max_retries)
+    exhaustion_limit = max_retries
     if is_rate_limited and retry_count < max_retries and free_tier_cooldown_ends_turn(agent, api_error, _base):
         logger.info("%sFree-tier cooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries
-    if retry_count >= max_retries:
+    else:
+        from agent.exploration_capture import record_retry_decision
+        from agent.exploration_retry_policy import retry_limit
+
+        exhaustion_limit = retry_limit(agent, retry_count, max_retries)
+        record_retry_decision(retry_count, max_retries, exhaust=retry_count >= exhaustion_limit)
+    if retry_count >= exhaustion_limit:
         # Before fallback, rebuild the primary client once per API call block for transient
         # transport errors (stale pool, TCP reset). A socket that never opened defers the rebuild
         # behind a pending fallback chain; it is still owed when no fallback activates.
         defer_rebuild = not _retry.primary_recovery_attempted and not rebuild_primary_before_fallback(agent, api_error)
-        if not defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):
+        if not defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, exhaustion_limit):
             retry_count = 0
             return _verdict("continue")
         if not _hook_declines_fallback:
             if agent._has_pending_fallback():
-                agent._buffer_diagnostic_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
+                agent._buffer_diagnostic_status(f"⚠️ Max retries ({exhaustion_limit}) exhausted — trying fallback...")
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
@@ -430,7 +437,7 @@ def settle_unrecovered_error(
                 active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
-        if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):
+        if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, exhaustion_limit):
             retry_count = 0
             return _verdict("continue")
         # Fallback first (above); only with nothing left to move to does the bounded auto-recovery

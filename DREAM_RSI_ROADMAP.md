@@ -26,14 +26,14 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | --- | --- | --- |
 | Exploration event schema | Implemented | Versioned records of exploration decisions and their context. |
 | Trajectory capture and persistence | Implemented | Capture historical agent execution and exploration events for offline analysis. |
-| Offline replay simulator | Implemented — initial scope | Replay recorded decisions without additional LLM calls; identify unsupported counterfactuals. |
-| Bounded exploration policy interface | Partial | A shared benchmark driver controls starts, refinements, and stopping in live runs and replay. General Hermes orchestration remains to be wired in. |
+| Offline replay simulator | Implemented — initial scope | Replay benchmark decisions and ordinary Hermes transient API retry gates without additional LLM calls. |
+| Bounded exploration policy interface | Partial | The benchmark controls starts, refinements, and stopping. The runtime trial policy applies a ceiling to the root turn's standard transient API retry gate. |
 | Rich branching and delegation capture | Implemented — opt-in runtime scope | Hermes records request and retry decisions, response backtracking, and linked delegation results across joined, background, and nested runs. |
 | Task-level outcome verification | Implemented — explicit verifier scope | The benchmark checks exact integer answers. Operators can attach a Hermes project verification result to an ordinary captured turn. Unverified outcomes remain unknown. |
-| Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches and reports support, paired outcomes, and recorded cost. Replay of broader Hermes activity remains to be added. |
-| LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Selection uses separate holdout evidence. |
-| Policy sandbox and validation | Partial | The benchmark interprets JSON rules as data, rechecks holdout evidence before live execution, and enforces a bounded attempt budget in tool-free sessions. Broader runtime integration remains pending. |
-| Shadow deployment and canary testing | Partial | The benchmark compares decisions in offline shadow and runs a resumable canary on a fixed synthetic cohort. |
+| Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches. Runtime replay follows the recorded retry decisions up to the first divergence. |
+| LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Runtime learning ranks two retry ceilings locally and replays the nomination on separate holdout captures. |
+| Policy sandbox and validation | Partial | The benchmark validates JSON rules and enforces its attempt budget in tool-free sessions. Runtime trials validate a bounded retry policy and confine repository tools and verification to disposable Docker workspaces. |
+| Shadow deployment and canary testing | Partial | The benchmark runs offline shadow and a resumable synthetic canary. Runtime paired trials compare an incumbent and candidate on operator-supplied repository tasks. |
 | Policy promotion and rollback | Partial | The benchmark registry requires explicit promotion and supports manual rollback and rollback on a verified monitoring regression. |
 | Automated recursive improvement cycle | Partial | The benchmark checkpoints collection through canary, then pauses for explicit promotion. The next cycle learns against the active policy. |
 
@@ -143,8 +143,9 @@ failures leave the turn result intact.
 An attachment requires a finished capture in the same profile and resolved local workspace.
 Verification describes that workspace at check time. Full checks can provide a pass or fail.
 Partial, skipped, timed-out, and unavailable checks leave the attached outcome unknown. The store
-keeps no prompts, answers, command bodies, tool output, or raw workspace paths. Runtime captures
-are available for inspection. The optimizer continues to use benchmark collections.
+keeps no prompts, answers, command bodies, tool output, or raw workspace paths. Schema v2 also
+retains up to 1,000 root retry-budget decisions per run. Older captures remain readable and can
+provide retry signals for candidate nomination.
 
 The Linux run passed 183 targeted tests and all 14 repository checks. The capture tests exercised
 provider retries, discarded responses, nested and background delegation, and profile isolation.
@@ -268,6 +269,7 @@ milestone.
 - [x] Connect benchmark collection, candidate generation, replay, shadow, canary, and manual promotion into a repeatable workflow.
 - [x] Require human approval for promotion.
 - [x] Demonstrate two scripted benchmark cycles with independent arithmetic verification and measured attempt savings.
+- [x] Use verified Hermes captures to nominate bounded retry policies and compare them in operator-requested paired trials.
 - [ ] Introduce narrowly bounded automated promotion only after the earlier phases are reliable.
 
 #### Repeatable benchmark improvement milestone
@@ -290,6 +292,60 @@ cycle. Mean attempts fell from 4 to 1 in the first cycle and from 3 to 2 against
 incumbent in the second. The Linux run passed 39 targeted tests and 14 repository checks.
 Scheduled cycles, automated promotion, hosted-provider evaluation, and ordinary-session capture
 remain outside this benchmark milestone.
+
+#### Runtime retry policy improvement
+
+Capture and verify ordinary Hermes turns as described in Phase 1. Save two disjoint JSON arrays
+of run IDs as `train.json` and `holdout.json` in the active profile's evaluation workspace.
+Learning nominates a ceiling of one or two attempts if either would have flagged at least one
+verified failure in training. To run standalone replay, save the report's `candidate` object
+as `policy.json`. For example, `{"version":1,"max_attempts":2}` caps the gate at two attempts.
+
+```bash
+hermes exploration learn --train train.json --holdout holdout.json --output learning.json
+hermes exploration replay --runs holdout.json --policy policy.json
+hermes exploration trial --report learning.json --tasks tasks.json --output trial.json
+```
+
+Replay reports the recorded prefix and the first decision the candidate would change. A diverged,
+legacy, or incomplete trace leaves the candidate's outcome and cost unknown. A holdout pass at
+a divergence calls for review of the paired-trial evidence.
+
+Use a version 1 `tasks.json` manifest with a configured OpenAI-compatible chat-completions provider,
+an explicit model, and a trusted local Docker image pinned by ID or digest. The image needs
+`/bin/sh`, `tar`, and the task's runtime and dependencies. Each task specifies an ID, local Git
+repository, full commit ID, prompt, and verifier command. Relative repository paths are resolved
+from the manifest directory.
+
+```json
+{
+  "version": 1,
+  "image": "sha256:<local image ID>",
+  "provider": "custom",
+  "model": "configured-model",
+  "tasks": [
+    {
+      "id": "sum-edge-case",
+      "repository": "./fixtures/calculator",
+      "commit": "<full commit ID>",
+      "prompt": "Fix the sum of an empty sequence.",
+      "verifier": "python /opt/verifiers/check_sum.py"
+    }
+  ]
+}
+```
+
+Both arms start from the pinned commit and get the same route, tools, and budgets. The agent and
+verifier run their shell commands in fresh, network-disabled containers with only their arm's
+workspace attached. Keep assertions in the verifier command or in the image, outside the editable
+checkout. The optional `budgets` object overrides `max_iterations`, `turn_seconds`,
+`command_seconds`, and `verify_seconds` (defaults 12, 300, 30, and 60).
+
+The report records verifier outcomes, harness requests, tokens when available, turn time, and
+retry interventions. A recommendation requires known outcomes for both arms of every pair, no
+lost incumbent pass, at least one candidate intervention, and fewer total harness requests.
+The candidate runs only in its trial arm. The scripted CLI exercise covers both a request-saving
+candidate and rejection after a verified regression.
 
 ## 6. Guidance for Codex
 

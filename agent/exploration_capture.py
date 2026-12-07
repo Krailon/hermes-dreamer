@@ -39,6 +39,8 @@ class TurnCapture:
     request_id: str | None = None
     retry_pending: bool = False
     tool_calls: int = 0
+    retry_decisions: int = 0
+    trace_incomplete: bool = False
     finished: bool = False
 
 
@@ -68,6 +70,15 @@ def _enabled() -> bool:
     except ConfigBackendUnavailable:
         return False
     return isinstance(settings, Mapping) and settings.get("capture") is True
+
+
+def _advance(capture: TurnCapture, action: str, **metadata) -> str | None:
+    event = _write(capture.branch, capture.tip, action, **metadata)
+    if event is None:
+        capture.trace_incomplete = True
+    else:
+        capture.tip = event
+    return event
 
 
 def _local_workspace(cwd: Path | str | None) -> Path | None:
@@ -127,10 +138,11 @@ def finish_turn(capture: TurnCapture | None, result: Any) -> None:
     status = _turn_status(result)
     elapsed = round((monotonic() - capture.started) * 1000)
     counts = {"elapsed_ms": elapsed, "api_calls": _count(result.get("api_calls")), "tokens": _count(result.get("total_tokens"))}
-    _write(capture.branch, capture.tip, "stop", status=status, tool_calls=capture.tool_calls, **counts)
+    _advance(capture, "stop", status=status, tool_calls=capture.tool_calls, **counts)
     if capture.branch.opened_event is None:
         try:
-            store.finish_run(capture.branch.home, capture.branch.run_id, status, **counts)
+            store.finish_run(capture.branch.home, capture.branch.run_id, status, **counts,
+                             retry_decision_count=capture.retry_decisions, trace_incomplete=capture.trace_incomplete)
         except _STORE_ERRORS:
             logger.debug("Exploration capture could not finalize")
 
@@ -144,7 +156,20 @@ def record_request(request_id: str) -> None:
         capture.checkpoint = capture.tip
     capture.retry_pending = False
     capture.request_id = request_id
-    capture.tip = _write(capture.branch, capture.tip, "retry" if retry else "continue", api_calls=1) or capture.tip
+    _advance(capture, "retry" if retry else "continue", api_calls=1)
+
+
+def record_retry_decision(attempt: int, configured_limit: int, *, exhaust: bool) -> None:
+    capture = _current.get()
+    if capture is None or capture.branch.opened_event is not None:
+        return
+    capture.retry_decisions += 1
+    try:
+        store.append_retry_decision(capture.branch.home, capture.branch.run_id, capture.tip, attempt=attempt,
+                                    configured_limit=configured_limit, action="exhaust" if exhaust else "retry")
+    except _STORE_ERRORS:
+        capture.trace_incomplete = True
+        logger.debug("Exploration capture could not record retry budget decision")
 
 
 def mark_retry() -> None:
@@ -156,7 +181,7 @@ def mark_retry() -> None:
 def record_backtrack() -> None:
     capture = _current.get()
     if capture is not None:
-        capture.tip = _write(capture.branch, capture.tip, "backtrack", restored_id=capture.checkpoint) or capture.tip
+        _advance(capture, "backtrack", restored_id=capture.checkpoint)
 
 
 def record_tool_round(count: int) -> None:
@@ -170,10 +195,9 @@ def open_delegation(children: list, refused: list) -> dict[int, Branch]:
     if capture is None:
         return {}
     parent = capture.branch
-    batch_event = _write(parent, capture.tip, "delegate")
+    batch_event = _advance(capture, "delegate")
     if batch_event is None:
         return {}
-    capture.tip = batch_event
     branches = {}
     for index, _, child in children:
         child_home = getattr(child, "_delegate_profile_home", None)
