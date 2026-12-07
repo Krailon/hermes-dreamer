@@ -1,0 +1,155 @@
+# Dream-RSI Integration Roadmap for Hermes Agent
+
+## 1. Objective
+
+Implement a native Dream-RSI-inspired recursive self-improvement loop in the Hermes agent harness, building on the exploration-policy and replay infrastructure introduced by Nagisa-3000 in [Hermes PR #122498](https://github.com/NousResearch/hermes-agent/pull/122498).
+
+The goal is to improve how Hermes orchestrates its existing capabilities through experience: when to continue, stop, branch, delegate, retry, backtrack, verify, select an authorized model, and allocate inference budgets. The initial scope is improvement of exploration policies, not model-weight training or unrestricted modification of the harness itself.
+
+## 2. Starting point
+
+- Official upstream: [NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)
+- Foundation fork: [Nagisa-3000/hermes-agent](https://github.com/Nagisa-3000/hermes-agent)
+- Foundation branch: `codex/dream-rsi-replay-seam`
+- Upstream PR: [#122498 — feat(agent): add replayable exploration policy seam](https://github.com/NousResearch/hermes-agent/pull/122498)
+- Related upstream proposal: [Issue #117030 — Replay-based self-improvement for Hermes exploration policies](https://github.com/NousResearch/hermes-agent/issues/117030)
+- Research reference: [Google Research Dream-RSI implementation](https://github.com/google-research/dream-rsi)
+- Local project convention: `dream-rsi` is the integration branch; `dream-rsi-foundation` preserves the imported PR snapshot, if created using the recommended setup commands.
+
+The project is based on an independently maintained, upstream-tracking Hermes fork. Preserve the foundation commits and their authorship. Avoid making the integration dependent on Nagisa's mutable development branch.
+
+**Important:** The implementation statuses below are based on the prior review of PR #122498, not a local code audit or test run. Codex should verify each status against the actual checked-out commit before making changes. Treat the feature list as a working roadmap, not a specification of existing APIs or file paths.
+
+## 3. Feature implementation status
+
+| Feature | Initial status | Scope / intended outcome |
+| --- | --- | --- |
+| Exploration event schema | Implemented | Versioned records of exploration decisions and their context. |
+| Trajectory capture and persistence | Implemented | Capture historical agent execution and exploration events for offline analysis. |
+| Offline replay simulator | Implemented — initial scope | Replay recorded decisions without additional LLM calls; identify unsupported counterfactuals. |
+| Bounded exploration policy interface | Implemented — initial scope | Introduce a constrained policy seam for exploration decisions; initial coverage is primarily continue/stop. |
+| Rich branching and delegation capture | To implement | Record branches, retries, backtracking, delegation, parent/child relationships and their results. |
+| Task-level outcome verification | To implement | Expand explicit, task-appropriate verifier coverage; distinguish verified results from unknown outcomes. |
+| Counterfactual policy evaluation expansion | To implement | Evaluate alternative policies over recorded exploration trees while reporting coverage and uncertainty. |
+| LLM-driven candidate policy generation | To implement | Generate candidate exploration policies from accumulated, verified experience. |
+| Policy sandbox and validation | To implement | Run candidate policies in an isolated environment with constrained inputs, outputs and resources. |
+| Shadow deployment and canary testing | To implement | Compare candidates with the incumbent policy before broader deployment. |
+| Policy promotion and rollback | To implement | Version policies, enforce promotion criteria, and restore known-good versions. |
+| Automated recursive improvement cycle | To implement | Connect collection, optimization, validation, promotion and monitoring into a controlled repeatable loop. |
+
+Existing explicit verifier scores and replay coverage reporting should be preserved and extended. Unverified outcomes must not silently become successes or failures.
+
+## 4. Architectural direction
+
+**Keep Dream-RSI's optimizer modular while integrating its instrumentation and policy execution natively into Hermes.**
+
+The online Hermes harness should own task execution, tool use, delegation, exploration event capture and enforcement of runtime constraints. A separate optimizer should consume historical exploration records and produce candidate exploration policies. The harness should only execute policies that conform to a narrow, versioned contract and have passed the required validation and promotion gates.
+
+```mermaid
+flowchart TD
+    A[Hermes runtime: online task execution] --> B[Exploration events and discovery trees]
+    B --> C[Historical trajectories and verified outcomes]
+    C --> D[Modular offline Dream-RSI optimizer]
+    D --> E[Versioned candidate exploration policies]
+    E --> F[Sandbox and offline replay]
+    F --> G[Holdout evaluation and shadow or canary testing]
+    G --> H{Promotion criteria met?}
+    H -->|Yes| I[Versioned active policy]
+    H -->|No| J[Reject or revise candidate]
+    J --> D
+    I --> A
+    I --> K[Monitoring and rollback]
+    K --> I
+```
+
+### 4.1 Native Hermes integration
+
+- Extend the existing replay seam rather than introducing a competing orchestration engine.
+- Instrument decisions at stable points in the agent lifecycle, including nested or delegated execution where applicable.
+- Use a versioned event schema with task, run, decision and branch identifiers; record policy versions, available actions, costs and verifier outcomes where available.
+- Keep instrumentation optional or appropriately bounded so existing Hermes behavior and performance remain acceptable.
+- Preserve the existing default policy and provide a configuration switch to disable the new integration.
+
+### 4.2 Modular optimizer
+
+- Keep policy generation, offline replay, candidate evaluation and optimization logic separate from the live agent loop.
+- Adapt relevant ideas or components from Google's Dream-RSI implementation rather than assuming its APIs or task representation directly match Hermes.
+- Use a small, explicit interchange contract for trajectory data and policy artifacts. Version schemas and validate them at the boundary.
+- Allow independent testing and execution of the optimizer without a running Hermes agent. Keep optimizer scheduling and implementation details replaceable.
+- Prefer a constrained policy representation or isolated execution of policy code over importing arbitrary generated Python into the trusted harness process.
+
+### 4.3 Replay and evaluation
+
+- Replay recorded decisions without new model calls wherever the historical data supports it.
+- Do not invent outcomes for unexplored branches. Report unsupported decisions, coverage, and evaluation uncertainty separately from measured performance.
+- Use explicit task-level verifiers; retain unknown/unscored outcomes as such.
+- Evaluate candidate policies against the incumbent on held-out tasks or trajectories, not only the data used to generate them.
+- Track task success, inference cost, latency, tool usage, replay coverage and regressions. Define promotion thresholds before evaluating candidates.
+
+### 4.4 Validation, promotion and runtime authority
+
+- Treat generated policies as untrusted artifacts. Restrict their actions, resource consumption, filesystem access, network access and access to secrets.
+- Keep credentials, tool permissions, user approval requirements and safety boundaries outside the learned policy's authority. Policies may choose among authorized actions, not expand their own authority.
+- Begin with human-approved promotion. Add automated promotion only within explicit, externally enforced limits once evaluation and rollback are reliable.
+- Use shadow execution where practical, then bounded canary deployment; monitor outcomes and restore the previous policy when regression thresholds are exceeded.
+- Keep policy versions, evaluation evidence, promotion decisions and rollback history auditable. Avoid giving the optimizer authority to alter its own promotion gates or verifier definitions.
+- Minimize sensitive content in stored trajectories and define retention and access controls before collecting real user data.
+
+## 5. Suggested implementation sequence
+
+The ordering below is a proposed engineering sequence, not an assertion that every feature must be implemented in this exact order.
+
+### Phase 0 — Audit and establish a baseline
+
+- [ ] Inspect the actual branch, foundation tag (if present), commit history, repository instructions, replay seam, event schemas, and relevant tests.
+- [ ] Compare the imported PR with official upstream `main`; assess integration conflicts before changing behavior.
+- [ ] Run the existing targeted tests and the relevant baseline test suite; document pre-existing failures separately from new regressions.
+- [ ] Map existing extension points and document which roadmap features are already implemented, partial, or absent.
+- [ ] Review the official Dream-RSI research code and identify reusable concepts, adapters, and applicable license obligations.
+
+### Phase 1 — Improve observability and verification
+
+- [ ] Extend discovery-tree capture to represent branching, delegation, retries, backtracking and outcomes.
+- [ ] Add explicit task-level verifiers and preserve unknown outcomes.
+- [ ] Add schema compatibility, privacy and instrumentation tests.
+
+### Phase 2 — Expand offline policy evaluation
+
+- [ ] Extend replay to handle richer exploration decisions and supported counterfactuals.
+- [ ] Add coverage reporting, incumbent comparisons, held-out evaluation and cost accounting.
+- [ ] Establish a deterministic fixture-based evaluation suite that does not require live LLM calls.
+
+### Phase 3 — Introduce the modular optimizer
+
+- [ ] Define a versioned optimizer input/output contract.
+- [ ] Implement candidate policy generation from historical verified experience.
+- [ ] Isolate candidate execution and validate the policy's action space and resource limits.
+- [ ] Compare generated policies with the incumbent in offline evaluation.
+
+### Phase 4 — Integrate controlled deployment
+
+- [ ] Add policy registry/versioning and configuration-controlled runtime selection.
+- [ ] Implement shadow evaluation and bounded canary execution.
+- [ ] Add promotion gates, monitoring, audit records and reliable rollback.
+- [ ] Demonstrate that disabling the integration restores baseline Hermes behavior.
+
+### Phase 5 — Close the improvement loop
+
+- [ ] Connect trajectory collection, candidate generation, replay, validation and policy promotion into a repeatable workflow.
+- [ ] Initially require human approval for promotion.
+- [ ] Validate the loop on reproducible tasks with independent outcome checks and demonstrate improvement against the incumbent.
+- [ ] Introduce narrowly bounded automated promotion only after the earlier phases are reliable.
+
+## 6. Guidance for Codex
+
+Start with Phase 0. Read repository-level and applicable nested `AGENTS.md` instructions before editing. Inspect the implementation rather than assuming names, locations or interfaces from this document. Report the baseline test results, the actual feature status, and a small first implementation milestone grounded in the code.
+
+Prefer small, reviewable commits, focused tests, backward-compatible changes and clear separation between trusted runtime code and experimental optimization code. Preserve upstream compatibility wherever practical. Do not silently expand the project into general-purpose autonomous code rewriting.
+
+For each implementation milestone, update this roadmap with the relevant code paths, tests, known limitations and outstanding work. Do not mark features complete solely because a scaffold exists; require working behavior and supporting tests.
+
+## 7. Initial success criteria
+
+A minimum end-to-end demonstration should show that Hermes can collect verified exploration history, generate a candidate policy offline, evaluate that candidate against its current policy on supported replay data, validate it against held-out or fresh tasks, and activate it through a controlled promotion mechanism. The demonstration must also show that Hermes can revert to its previous policy and retain normal operation when the integration is disabled.
+
+Improvement should be measured against a reproducible baseline. A policy that lowers cost but materially reduces task success, exceeds permissions, or lacks sufficient evaluation coverage is not a successful improvement.
