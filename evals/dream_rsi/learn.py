@@ -1,0 +1,150 @@
+"""Propose benchmark policies using training evidence and select on a separate holdout."""
+
+from pathlib import Path
+from typing import Any
+import json
+
+from agent.exploration_benchmark import BenchmarkRun
+
+from .policy import INCUMBENT, MAX_RULES, POLICY_SCHEMA_VERSION, Policy, fingerprint
+from .replay import compare
+
+
+LEARNING_REPORT_SCHEMA_VERSION = 1
+MAX_PROPOSALS = 3
+MAX_TRAINING_EXAMPLES = 32
+MAX_RESPONSE_CHARS = 16384
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_policy(path: Path) -> Policy:
+    data = read_json(path)
+    if isinstance(data, dict) and data.get("kind") == "dream-rsi-learning-report":
+        if type(data.get("schema_version")) is not int or data["schema_version"] != LEARNING_REPORT_SCHEMA_VERSION:
+            raise ValueError("Unsupported learning report schema version.")
+        policy = Policy.from_dict(data.get("selected_policy"))
+        if policy.digest != data.get("selected_policy_hash"):
+            raise ValueError("Selected policy hash does not match the learning report.")
+        return policy
+    return Policy.from_dict(data)
+
+
+def _training_sample(train: BenchmarkRun) -> list[list[dict[str, Any]]]:
+    sample = []
+    for tree in train.trees[:MAX_TRAINING_EXAMPLES]:
+        indexes = {attempt.attempt_id: index for index, attempt in enumerate(tree.attempts)}
+        children = {attempt.parent_id for attempt in tree.attempts if attempt.kind == "refine"}
+        sample.append([
+            {"kind": attempt.kind, "parent_index": indexes.get(attempt.parent_id), "outcome": attempt.outcome,
+             "refinable": attempt.refinable is True or attempt.attempt_id in children}
+            for attempt in tree.attempts
+        ])
+    return sample
+
+
+def _ask_auxiliary(train: BenchmarkRun) -> str:
+    from hermes_cli.env_loader import load_hermes_dotenv
+
+    load_hermes_dotenv()
+    from agent.auxiliary_client import call_llm
+
+    instructions = (
+        f"Return a JSON array of up to {MAX_PROPOSALS} exploration policies. Each policy is an object with "
+        f'schema_version {POLICY_SCHEMA_VERSION} and a rules array of at most {MAX_RULES} objects. '
+        "A rule requires action: start, refine, or stop. Its optional conditions are has_pass (boolean) and "
+        "remaining_at_most (integer 1 through 4). First eligible matching rule wins. Without a matching rule, "
+        "take the next start, then the next eligible refinement. A refinement can only follow its parent. "
+        "The policy sees a verified outcome only after an attempt. Preserve incumbent passes and scored outcomes "
+        "at all budgets from one to four. Seek additional verified wins, then fewer attempts. "
+        "The input contains only recorded training attempts. Unknown is unscored. Return only JSON."
+    )
+    response = call_llm(
+        task="dream_rsi", messages=[{"role": "system", "content": instructions},
+                                    {"role": "user", "content": json.dumps(_training_sample(train))}],
+        tools=None, timeout=60, max_tokens=1024,
+    )
+    return response.choices[0].message.content
+
+
+def _generate(train: BenchmarkRun) -> tuple[list[Any], str | None]:
+    try:
+        response = _ask_auxiliary(train)
+    except Exception:  # health: allow BLE001 -- preserve the incumbent and keep raw provider errors out of reports
+        return [], "auxiliary_request_failed"
+    if not isinstance(response, str) or len(response) > MAX_RESPONSE_CHARS:
+        return [], "invalid_proposal_response"
+    try:
+        proposals = json.loads(response)
+    except (ValueError, RecursionError):
+        return [], "invalid_proposal_response"
+    if not isinstance(proposals, list) or len(proposals) > MAX_PROPOSALS:
+        return [], "invalid_proposal_response"
+    return proposals, None
+
+
+def _rank(evidence: dict[str, Any]) -> tuple[int, int]:
+    return evidence["paired"]["verified_wins"], evidence["paired"]["attempts_saved"]
+
+
+def _regresses(evidence: dict[str, Any]) -> bool:
+    return bool(evidence["paired"]["verified_losses"] or evidence["paired"]["newly_unscored"])
+
+
+def _rank_proposals(proposals: list[Any], train: BenchmarkRun) -> tuple[Policy, list[dict[str, Any]]]:
+    winner = INCUMBENT
+    best_rank = (0, 0)
+    seen = {INCUMBENT.digest}
+    results = []
+    for index, proposal in enumerate(proposals, start=1):
+        row: dict[str, Any] = {"proposal": index}
+        results.append(row)
+        try:
+            policy = Policy.from_dict(proposal)
+        except ValueError as exc:
+            row.update(status="invalid_policy", reason=str(exc))
+            continue
+        except RecursionError:
+            row.update(status="invalid_policy", reason="Policy nesting is too deep.")
+            continue
+        row["policy_hash"] = policy.digest
+        if policy.digest in seen:
+            row["status"] = "duplicate_policy"
+            continue
+        seen.add(policy.digest)
+        evidence = compare(train, policy)
+        row.update(policy=policy.to_dict(), training=evidence, status="training_regression" if _regresses(evidence) else "evaluated")
+        rank = _rank(evidence)
+        if row["status"] == "evaluated" and rank > best_rank:
+            winner, best_rank = policy, rank
+    return winner, results
+
+
+def learn(train: BenchmarkRun, holdout: BenchmarkRun) -> dict[str, Any]:
+    if {tree.task_id for tree in train.trees} & {tree.task_id for tree in holdout.trees}:
+        raise ValueError("Training and holdout task IDs must be disjoint.")
+    cohorts = {"train": fingerprint(train.to_dict()), "holdout": fingerprint(holdout.to_dict())}
+    proposals, generation_error = _generate(train)
+    winner, results = _rank_proposals(proposals, train)
+    evidence = compare(holdout, winner)
+    if winner == INCUMBENT:
+        reason = generation_error or "incumbent_won_training"
+    elif _regresses(evidence):
+        reason = "holdout_regression"
+    elif _rank(evidence) <= (0, 0):
+        reason = "no_holdout_improvement"
+    else:
+        reason = "holdout_improvement"
+    selected = winner if reason == "holdout_improvement" else INCUMBENT
+    return {
+        "kind": "dream-rsi-learning-report",
+        "schema_version": LEARNING_REPORT_SCHEMA_VERSION,
+        "cohort_fingerprints": cohorts,
+        "proposals": results,
+        "holdout": evidence,
+        "selection_reason": reason,
+        "selected_policy": selected.to_dict(),
+        "selected_policy_hash": selected.digest,
+    }

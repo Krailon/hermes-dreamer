@@ -30,9 +30,9 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Bounded exploration policy interface | Implemented — initial scope | Introduce a constrained policy seam for exploration decisions; initial coverage is primarily continue/stop. |
 | Rich branching and delegation capture | Partial | The benchmark records independent starts and linked refinements. Live delegation, retries, and backtracking remain to be instrumented. |
 | Task-level outcome verification | Partial | The benchmark independently checks exact integer answers and preserves unknowns. Other task verifiers remain to be added. |
-| Counterfactual policy evaluation expansion | To implement | Evaluate alternative policies over recorded exploration trees while reporting coverage and uncertainty. |
-| LLM-driven candidate policy generation | To implement | Generate candidate exploration policies from accumulated, verified experience. |
-| Policy sandbox and validation | To implement | Run candidate policies in an isolated environment with constrained inputs, outputs and resources. |
+| Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches and reports support, paired outcomes, and recorded cost. Replay of broader Hermes activity remains to be added. |
+| LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Selection uses separate holdout evidence. |
+| Policy sandbox and validation | Partial | Offline evaluation interprets validated JSON rules as data. Live policy authority and resource enforcement remain to be added. |
 | Shadow deployment and canary testing | To implement | Compare candidates with the incumbent policy before broader deployment. |
 | Policy promotion and rollback | To implement | Version policies, enforce promotion criteria, and restore known-good versions. |
 | Automated recursive improvement cycle | To implement | Connect collection, optimization, validation, promotion and monitoring into a controlled repeatable loop. |
@@ -131,14 +131,37 @@ v1 replay contract remain independent of this benchmark format.
 `tests/agent/test_exploration_benchmark.py` exercises the command through the real Hermes runtime
 with a local scripted provider. It checks refinement links, pass/fail/unknown outcomes, usage,
 metadata-only output, and isolation from regular agent runs. The Linux regression run passed 151
-tests across the collector, foundation, and adjacent runtime suites. This milestone covers collection
-only. Reachable-path replay, learned policy execution, and production session capture are future work.
+tests across the collector, foundation, and adjacent runtime suites during milestone 1.
 
 ### Phase 2 — Expand offline policy evaluation
 
-- [ ] Extend replay to handle richer exploration decisions and supported counterfactuals.
-- [ ] Add coverage reporting, incumbent comparisons, held-out evaluation and cost accounting.
-- [ ] Establish a deterministic fixture-based evaluation suite that does not require live LLM calls.
+- [x] Replay supported counterfactual choices on benchmark trees.
+- [x] Report benchmark coverage, incumbent comparisons, held-out evidence, and recorded costs.
+- [x] Exercise benchmark replay and selection with fixture data and a scripted auxiliary response.
+
+#### Benchmark replay and candidate selection milestone
+
+Collect training and holdout files with disjoint task IDs. Runs with different seeds are the simplest
+way to create separate cohorts. Then run:
+
+```bash
+python -m evals.dream_rsi learn --train train.json --holdout holdout.json --output learning.json
+python -m evals.dream_rsi replay --input holdout.json --policy learning.json
+```
+
+`learn` makes one request through the Hermes auxiliary client. Use `auxiliary.dream_rsi` in the
+profile config to choose its route. The report contains the selected policy, cohort hashes, proposal
+results, and paired evidence. `replay` also accepts a standalone policy such as
+`{"schema_version":1,"rules":[{"action":"stop","has_pass":true}]}`. It makes no model calls.
+Budget reports distinguish verified failures, unknown outcomes, and missing observations, and show
+missing cost measurements. New collection records distinguish an ineligible refinement from a
+missing observation. Older records infer refinement eligibility from recorded child links.
+
+The fixture suite in `tests/agent/test_exploration_benchmark_replay.py` covers reachable replay,
+cost accounting, compatibility, malformed proposals, cohort overlap, and holdout regression. The
+Linux run passed 23 targeted collector, replay, and foundation tests and all 14 repository checks.
+Candidate generation was verified through the Hermes auxiliary client with a local scripted provider.
+Live policy execution, broader Hermes activity capture, and promotion remain future work.
 
 ### Phase 3 — Introduce the modular optimizer
 

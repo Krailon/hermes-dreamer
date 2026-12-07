@@ -1,9 +1,10 @@
-"""Collect verified arithmetic discovery trees through the Hermes agent."""
+"""Collect, replay, and learn from verified Hermes benchmark trees."""
 
 import argparse
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+import json
 import logging
 from pathlib import Path
 import random
@@ -81,6 +82,7 @@ def _measure_attempt(
         elapsed_ms=elapsed_ms,
         api_calls=result.get("api_calls"),
         total_tokens=total_tokens or None,
+        refinable=(answer is not None) if parent_id is None else None,
     ), answer
 
 
@@ -165,18 +167,7 @@ def _collect_with_hermes(args: argparse.Namespace, route: dict[str, Any]) -> Non
             logging.shutdown()
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    collect = commands.add_parser("collect", help="Run and verify benchmark attempts")
-    collect.add_argument("--seed", type=int, default=0)
-    collect.add_argument("--tasks", type=int, default=1)
-    collect.add_argument("--output", type=Path, required=True, help="New JSON file for the discovery trees")
-    collect.add_argument("--provider", help="Hermes provider override")
-    collect.add_argument("--model", help="Hermes model override")
-    args = parser.parse_args(argv)
-    if args.tasks < 1:
-        collect.error("--tasks must be positive")
+def _collect_command(args: argparse.Namespace) -> int:
     try:
         route = _agent_route(args.provider, args.model)
     except BenchmarkSetupError as exc:
@@ -200,6 +191,57 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     print(f"Saved {args.tasks} Dream-RSI task trees to {args.output}")
     return 0
+
+
+def _replay_command(args: argparse.Namespace) -> int:
+    from .learn import load_policy, read_json
+    from .replay import compare
+
+    run = BenchmarkRun.from_dict(read_json(args.input))
+    print(json.dumps(compare(run, load_policy(args.policy)), indent=2))
+    return 0
+
+
+def _learn_command(args: argparse.Namespace) -> int:
+    from .learn import learn, read_json
+
+    if args.output.resolve() in (args.train.resolve(), args.holdout.resolve()):
+        raise ValueError("The report must use a different path from either input collection.")
+    train = BenchmarkRun.from_dict(read_json(args.train))
+    holdout = BenchmarkRun.from_dict(read_json(args.holdout))
+    atomic_json_write(args.output, learn(train, holdout), mode=0o600)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    collect = commands.add_parser("collect", help="Run and verify benchmark attempts")
+    collect.add_argument("--seed", type=int, default=0)
+    collect.add_argument("--tasks", type=int, default=1)
+    collect.add_argument("--output", type=Path, required=True, help="New JSON file for the discovery trees")
+    collect.add_argument("--provider", help="Hermes provider override")
+    collect.add_argument("--model", help="Hermes model override")
+    collect.set_defaults(handler=_collect_command)
+    replay = commands.add_parser("replay", help="Compare a policy with the incumbent without model calls")
+    replay.add_argument("--input", type=Path, required=True)
+    replay.add_argument("--policy", type=Path, required=True)
+    replay.set_defaults(handler=_replay_command)
+    learn = commands.add_parser("learn", help="Generate and evaluate benchmark policy candidates")
+    learn.add_argument("--train", type=Path, required=True)
+    learn.add_argument("--holdout", type=Path, required=True)
+    learn.add_argument("--output", type=Path, required=True)
+    learn.set_defaults(handler=_learn_command)
+    args = parser.parse_args(argv)
+    if args.command == "collect" and args.tasks < 1:
+        collect.error("--tasks must be positive")
+    try:
+        return args.handler(args)
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"Dream-RSI {args.command} failed ({exc}).", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

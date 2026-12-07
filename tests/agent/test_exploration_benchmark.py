@@ -95,8 +95,9 @@ def test_collect_records_verified_attempts_and_links(tmp_path, scripted_provider
     assert [row["outcome"] for row in tree["attempts"]] == ["pass", "fail", "pass", "unknown"]
     assert [row["parent_id"] for row in tree["attempts"]] == [None, None, first["attempt_id"], second["attempt_id"]]
     assert len({row["attempt_id"] for row in tree["attempts"]}) == 4
+    assert [row["refinable"] for row in tree["attempts"]] == [True, True, None, None]
     for row in tree["attempts"]:
-        assert set(row) == {"attempt_id", "parent_id", "kind", "outcome", "elapsed_ms", "api_calls", "total_tokens"}
+        assert set(row) == {"attempt_id", "parent_id", "kind", "outcome", "elapsed_ms", "api_calls", "total_tokens", "refinable"}
         assert row["elapsed_ms"] >= 0
     assert first_refinement["total_tokens"] == 15
     assert first_refinement["api_calls"] == 1
@@ -137,3 +138,4 @@ def test_unusable_starts_are_scored_and_have_no_refinements(tmp_path):
     _collect(lambda _: next(replies), 7, 1, output)
     attempts = json.loads(output.read_text(encoding="utf-8"))["trees"][0]["attempts"]
     assert [(row["kind"], row["outcome"]) for row in attempts] == [("start", "fail"), ("start", "unknown")]
+    assert [row["refinable"] for row in attempts] == [False, False]
