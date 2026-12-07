@@ -33,9 +33,9 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches and reports support, paired outcomes, and recorded cost. Replay of broader Hermes activity remains to be added. |
 | LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Selection uses separate holdout evidence. |
 | Policy sandbox and validation | Partial | The benchmark interprets JSON rules as data, rechecks holdout evidence before live execution, and enforces a bounded attempt budget in tool-free sessions. Broader runtime integration remains pending. |
-| Shadow deployment and canary testing | To implement | Compare candidates with the incumbent policy before broader deployment. |
-| Policy promotion and rollback | To implement | Version policies, enforce promotion criteria, and restore known-good versions. |
-| Automated recursive improvement cycle | To implement | Connect collection, optimization, validation, promotion and monitoring into a controlled repeatable loop. |
+| Shadow deployment and canary testing | Partial | The benchmark compares decisions in offline shadow and runs a resumable canary on a fixed synthetic cohort. |
+| Policy promotion and rollback | Partial | The benchmark registry requires explicit promotion and supports manual rollback and rollback on a verified monitoring regression. |
+| Automated recursive improvement cycle | Partial | The benchmark checkpoints collection through canary, then pauses for explicit promotion. The next cycle learns against the active policy. |
 
 Existing explicit verifier scores and replay coverage reporting should be preserved and extended. Unverified outcomes must not silently become successes or failures.
 
@@ -185,21 +185,75 @@ reproduces the recorded path. Other policies may encounter choices the live run 
 
 The Linux run passed 32 targeted tests. The local scripted provider exercised early stopping,
 parent-linked refinement, and replay parity. Negative cases verified evidence rejection before
-provider resolution. Registry, shadow/canary evaluation, promotion, and rollback remain Phase 4 work.
+provider resolution.
 
 ### Phase 4 — Integrate controlled deployment
 
-- [ ] Add policy registry/versioning and configuration-controlled runtime selection.
-- [ ] Implement shadow evaluation and bounded canary execution.
-- [ ] Add promotion gates, monitoring, audit records and reliable rollback.
-- [ ] Demonstrate that disabling the integration restores baseline Hermes behavior.
+- [x] Add a benchmark policy registry and workspace-controlled runtime selection.
+- [x] Implement offline shadow evaluation and bounded, resumable benchmark canaries.
+- [x] Require manual promotion, audit decisions, and support monitoring-triggered and manual rollback.
+- [x] Verify that disabling registered policies restores the built-in benchmark incumbent.
+
+#### Controlled benchmark deployment milestone
+
+Prepare a learning report with disjoint training and holdout collections. Use at least 20 holdout
+tasks. `stage` prints the candidate hash used by the subsequent commands.
+
+```bash
+python -m evals.dream_rsi stage --workspace rollout --policy learning.json --train train.json --holdout holdout.json --seed 30 --budget 4
+python -m evals.dream_rsi shadow --workspace rollout --candidate "$CANDIDATE_HASH"
+python -m evals.dream_rsi canary --workspace rollout --candidate "$CANDIDATE_HASH"
+python -m evals.dream_rsi promote --workspace rollout --candidate "$CANDIDATE_HASH"
+python -m evals.dream_rsi configure --workspace rollout --enabled on
+python -m evals.dream_rsi run --workspace rollout --seed 31 --output live.json
+python -m evals.dream_rsi monitor --workspace rollout --seed 32 --tasks 5
+python -m evals.dream_rsi status --workspace rollout
+```
+
+The private SQLite registry starts disabled. Staging replays at the proposed budget against the
+current incumbent and requires full support, no lost passes, and at least 10% attempt savings.
+Canary freezes 100 fresh tasks, runs the incumbent on all 100, and then runs the candidate on ten
+preselected tasks. Rerunning `canary` on the same route skips completed arms. An arm interrupted
+before its checkpoint can be retried. Unknown paired outcomes, lost passes, or increased canary
+attempts block promotion.
+
+`configure --enabled off` selects the built-in incumbent for workspace runs. `rollback` restores
+the previous activation. Explicit `monitor` runs compare the active policy with its predecessor on
+fresh tasks and restore that predecessor on a verified lost pass. The audit history records both
+operator decisions and automatic rollback.
+
+The Linux run passed 36 targeted tests and 14 repository checks. Scripted rollout tests cover
+interruption and resume, route pinning, promotion, disable-to-baseline, and rollback. Scheduled
+monitoring, automatic promotion, and regular-session deployment remain outside this benchmark
+milestone.
 
 ### Phase 5 — Close the improvement loop
 
-- [ ] Connect trajectory collection, candidate generation, replay, validation and policy promotion into a repeatable workflow.
-- [ ] Initially require human approval for promotion.
-- [ ] Validate the loop on reproducible tasks with independent outcome checks and demonstrate improvement against the incumbent.
+- [x] Connect benchmark collection, candidate generation, replay, shadow, canary, and manual promotion into a repeatable workflow.
+- [x] Require human approval for promotion.
+- [x] Demonstrate two scripted benchmark cycles with independent arithmetic verification and measured attempt savings.
 - [ ] Introduce narrowly bounded automated promotion only after the earlier phases are reliable.
+
+#### Repeatable benchmark improvement milestone
+
+```bash
+python -m evals.dream_rsi cycle --workspace rollout --seed 40 --budget 4
+python -m evals.dream_rsi status --workspace rollout
+python -m evals.dream_rsi promote --workspace rollout --candidate "$CANDIDATE_HASH"
+python -m evals.dream_rsi cycle --workspace rollout --seed 43 --budget 4
+```
+
+A cycle reserves three consecutive seeds for 20 training tasks, 20 holdout tasks, and a 100-task
+canary cohort. It freezes the incumbent and provider route, collects exhaustive discovery trees,
+and learns from the new training cohort and earlier same-route training cohorts. Repeating the
+command with the original options skips completed tasks and canary arms. The result `awaiting_promotion`
+includes the candidate hash for `promote`. An incumbent change invalidates unfinished cycles.
+
+The two-cycle scripted fixture preserved verified success on all ten paired canary tasks per
+cycle. Mean attempts fell from 4 to 1 in the first cycle and from 3 to 2 against the promoted
+incumbent in the second. The Linux run passed 39 targeted tests and 14 repository checks.
+Scheduled cycles, automated promotion, hosted-provider evaluation, and ordinary-session capture
+remain outside this benchmark milestone.
 
 ## 6. Guidance for Codex
 

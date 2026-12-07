@@ -30,6 +30,10 @@ class BenchmarkTree:
     verifier_version: str
     attempts: tuple[BenchmarkAttempt, ...]
 
+    @classmethod
+    def from_dict(cls, data: Any) -> "BenchmarkTree":
+        return _parse_tree(data)
+
 
 @dataclass(frozen=True)
 class BenchmarkExecution:

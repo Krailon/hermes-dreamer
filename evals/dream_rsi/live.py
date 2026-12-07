@@ -1,8 +1,8 @@
 """Run synthetic benchmark tasks through isolated Hermes sessions."""
 
 import argparse
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import logging
 from pathlib import Path
@@ -90,7 +90,7 @@ def _measure_attempt(
     ), answer
 
 
-def _collect_tree(run_agent: RunAgent, task: ArithmeticTask, policy: Policy, budget: int) -> BenchmarkTree:
+def collect_tree(run_agent: RunAgent, task: ArithmeticTask, policy: Policy, budget: int) -> BenchmarkTree:
     answers: dict[str, str] = {}
 
     def observe(probe: Probe) -> BenchmarkAttempt:
@@ -110,21 +110,23 @@ def task_id(seed: int, index: int) -> str:
     return f"integer-arithmetic-v1/{seed}/{index}"
 
 
+def benchmark_tasks(seed: int, count: int) -> Iterator[ArithmeticTask]:
+    rng = random.Random(seed)
+    for index in range(count):
+        yield ArithmeticTask(task_id(seed, index), rng.randint(-99, 99), rng.randint(-99, 99), rng.randint(-999, 999))
+
+
 def write_collection(
     run_agent: RunAgent, seed: int, task_count: int, output: Path, *,
-    policy: Policy = INCUMBENT, execution: BenchmarkExecution | None = None,
+    policy: Policy = INCUMBENT, execution: BenchmarkExecution | None = None, budget: int = ATTEMPT_BUDGETS[-1],
 ) -> None:
     run_id = uuid4().hex
     trees: list[BenchmarkTree] = []
-    rng = random.Random(seed)
-    budget = execution.budget if execution is not None else ATTEMPT_BUDGETS[-1]
+    if execution is not None:
+        budget = execution.budget
     atomic_json_write(output, BenchmarkRun(run_id, seed, task_count, (), execution).to_dict(), mode=0o600)
-    for index in range(task_count):
-        task = ArithmeticTask(
-            task_id(seed, index),
-            rng.randint(-99, 99), rng.randint(-99, 99), rng.randint(-999, 999),
-        )
-        trees.append(_collect_tree(run_agent, task, policy, budget))
+    for task in benchmark_tasks(seed, task_count):
+        trees.append(collect_tree(run_agent, task, policy, budget))
         run = BenchmarkRun(run_id, seed, task_count, tuple(trees), execution)
         atomic_json_write(output, run.to_dict(), mode=0o600)
 
@@ -156,17 +158,16 @@ def _agent_route(provider: str | None, model: str | None) -> dict[str, Any]:
     }
 
 
-def _collect_with_hermes(
-    args: argparse.Namespace, route: dict[str, Any], policy: Policy, execution: BenchmarkExecution | None,
-) -> None:
+@contextmanager
+def benchmark_runner(route: dict[str, Any]) -> Iterator[RunAgent]:
     from hermes_logging import drain_log_queue
 
     with TemporaryDirectory(prefix="hermes-dream-rsi-") as home:
-        token = set_hermes_home_override(home)
-        try:
-            from run_agent import AIAgent
+        def run(prompt: str) -> dict[str, Any]:
+            token = set_hermes_home_override(home)
+            try:
+                from run_agent import AIAgent
 
-            def run(prompt: str) -> dict[str, Any]:
                 with closing(AIAgent(
                     **route,
                     enabled_toolsets=[], disabled_toolsets=["kanban"], save_trajectories=False, skip_context_files=True,
@@ -177,31 +178,38 @@ def _collect_with_hermes(
                     if agent.tools:
                         raise BenchmarkSetupError("The benchmark requires an empty Hermes tool surface.")
                     return agent.run_conversation(prompt)
+            finally:
+                reset_hermes_home_override(token)
 
-            write_collection(run, args.seed, args.tasks, args.output, policy=policy, execution=execution)
+        try:
+            yield run
         finally:
-            reset_hermes_home_override(token)
             # The CLI is exiting. Close its log files before removing the temporary home on Windows.
             drain_log_queue()
             logging.shutdown()
 
 
+def resolve_benchmark_route(provider: str | None, model: str | None) -> dict[str, Any]:
+    try:
+        return _agent_route(provider, model)
+    except BenchmarkSetupError:
+        raise
+    except Exception as exc:  # health: allow BLE001 -- report setup failure without leaking credential or endpoint details
+        raise BenchmarkSetupError(
+            f"Could not resolve the Hermes benchmark model ({type(exc).__name__}). Check your model and provider settings."
+        ) from None
+
+
 def run_benchmark(
     args: argparse.Namespace, *, policy: Policy = INCUMBENT, execution: BenchmarkExecution | None = None,
+    budget: int = ATTEMPT_BUDGETS[-1],
 ) -> int:
     try:
-        route = _agent_route(args.provider, args.model)
-    except BenchmarkSetupError as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    except Exception as exc:  # health: allow BLE001 -- report setup failure without leaking credential or endpoint details
-        print(f"Could not resolve the Hermes benchmark model ({type(exc).__name__}). Check your model and provider settings.",
-              file=sys.stderr)
-        return 1
-    try:
+        route = resolve_benchmark_route(args.provider, args.model)
         # Reserve the output before spending inference. Concurrent collectors need separate files.
         args.output.touch(mode=0o600, exist_ok=False)
-        _collect_with_hermes(args, route, policy, execution)
+        with benchmark_runner(route) as run:
+            write_collection(run, args.seed, args.tasks, args.output, policy=policy, execution=execution, budget=budget)
     except BenchmarkSetupError as exc:
         print(exc, file=sys.stderr)
         return 1

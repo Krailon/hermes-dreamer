@@ -7,10 +7,12 @@ from typing import Any
 from agent.exploration_benchmark import ATTEMPT_BUDGETS, BenchmarkAttempt, BenchmarkRun, BenchmarkTree
 
 from .policy import INCUMBENT, Policy
-from .search import PathResult, Probe, search
+from .search import DecisionObserver, PathResult, Probe, search
 
 
-def replay_tree(tree: BenchmarkTree, policy: Policy, budget: int) -> PathResult:
+def replay_tree(
+    tree: BenchmarkTree, policy: Policy, budget: int, *, on_decision: DecisionObserver | None = None,
+) -> PathResult:
     starts = [attempt for attempt in tree.attempts if attempt.kind == "start"]
     refinements = {attempt.parent_id: attempt for attempt in tree.attempts if attempt.kind == "refine"}
 
@@ -25,7 +27,7 @@ def replay_tree(tree: BenchmarkTree, policy: Policy, budget: int) -> PathResult:
             return replace(start, refinable=True)
         return start
 
-    return search(policy, budget, observe)
+    return search(policy, budget, observe, on_decision=on_decision)
 
 
 def _metrics(paths: list[PathResult]) -> dict[str, Any]:
@@ -81,17 +83,22 @@ def _paired_metrics(pairs: list[Pair]) -> dict[str, int]:
     }
 
 
+def compare_pairs(pairs: list[Pair], budget: int) -> dict[str, Any]:
+    return {
+        "budget": budget,
+        "incumbent": _metrics([pair.incumbent for pair in pairs]),
+        "candidate": _metrics([pair.candidate for pair in pairs]),
+        "paired": _paired_metrics(pairs),
+        "tasks": [pair.to_dict() for pair in pairs],
+    }
+
+
+def compare_budget(run: BenchmarkRun, policy: Policy, budget: int, *, incumbent: Policy = INCUMBENT) -> dict[str, Any]:
+    pairs = [Pair(tree.task_id, replay_tree(tree, incumbent, budget), replay_tree(tree, policy, budget)) for tree in run.trees]
+    return compare_pairs(pairs, budget)
+
+
 def compare(run: BenchmarkRun, policy: Policy) -> dict[str, Any]:
-    budgets = []
-    for budget in ATTEMPT_BUDGETS:
-        pairs = [Pair(tree.task_id, replay_tree(tree, INCUMBENT, budget), replay_tree(tree, policy, budget))
-                 for tree in run.trees]
-        budgets.append({
-            "budget": budget,
-            "incumbent": _metrics([pair.incumbent for pair in pairs]),
-            "candidate": _metrics([pair.candidate for pair in pairs]),
-            "paired": _paired_metrics(pairs),
-            "tasks": [pair.to_dict() for pair in pairs],
-        })
+    budgets = [compare_budget(run, policy, budget) for budget in ATTEMPT_BUDGETS]
     summary = {name: sum(row["paired"][name] for row in budgets) for name in budgets[0]["paired"]}
     return {"incumbent_hash": INCUMBENT.digest, "candidate_hash": policy.digest, "budgets": budgets, "paired": summary}

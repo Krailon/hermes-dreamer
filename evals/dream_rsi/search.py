@@ -5,7 +5,10 @@ from dataclasses import dataclass
 
 from agent.exploration_benchmark import ATTEMPT_BUDGETS, START_SLOTS, AttemptKind, BenchmarkAttempt, Outcome
 
-from .policy import Policy
+from .policy import Action, Policy
+
+
+DecisionObserver = Callable[[int, bool, tuple[AttemptKind, ...], Action], None]
 
 
 @dataclass(frozen=True)
@@ -34,14 +37,22 @@ class PathResult:
         return "unknown"
 
 
-def search(policy: Policy, budget: int, observe: Callable[[Probe], BenchmarkAttempt | None]) -> PathResult:
+def search(
+    policy: Policy, budget: int, observe: Callable[[Probe], BenchmarkAttempt | None], *,
+    on_decision: DecisionObserver | None = None,
+) -> PathResult:
     if type(budget) is not int or budget not in ATTEMPT_BUDGETS:
         raise ValueError("Benchmark attempt budget must be between 1 and 4.")
     frontier = [Probe(branch) for branch in range(START_SLOTS)]
     visited = []
     has_pass = False
     for remaining in range(budget, 0, -1):
-        action = policy.select(remaining=remaining, has_pass=has_pass, available=tuple(probe.kind for probe in frontier))
+        if not frontier:
+            break
+        available = tuple(probe.kind for probe in frontier)
+        action = policy.select(remaining=remaining, has_pass=has_pass, available=available)
+        if on_decision is not None:
+            on_decision(remaining, has_pass, available, action)
         if action == "stop":
             break
         index = next(i for i, probe in enumerate(frontier) if probe.kind == action)
