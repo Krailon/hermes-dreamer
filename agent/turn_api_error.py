@@ -375,10 +375,11 @@ def settle_unrecovered_error(
         retry_count = max_retries
     else:
         from agent.exploration_capture import record_retry_decision
-        from agent.exploration_retry_policy import retry_limit
+        from agent.exploration_retry_policy import retry_gate
 
-        exhaustion_limit = retry_limit(agent, retry_count, max_retries)
-        record_retry_decision(retry_count, max_retries, exhaust=retry_count >= exhaustion_limit)
+        exhaustion_limit, policy_id = retry_gate(agent, retry_count, max_retries)
+        record_retry_decision(retry_count, max_retries, effective_limit=exhaustion_limit, policy_id=policy_id,
+                              exhaust=retry_count >= exhaustion_limit)
     if retry_count >= exhaustion_limit:
         # Before fallback, rebuild the primary client once per API call block for
         # transient transport errors (stale pool, TCP reset).

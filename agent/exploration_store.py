@@ -13,7 +13,7 @@ from uuid import uuid4
 from hermes_constants import mkdir_under_hermes_home
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 RETENTION_SECONDS = 30 * 24 * 60 * 60
 MAX_RUNS = 200
 MAX_EVENTS = 1000
@@ -40,6 +40,11 @@ _RETRY_SCHEMA = (
     "CREATE INDEX retry_decisions_run ON retry_decisions(run_id)",
 )
 
+_DEPLOYMENT_SCHEMA = (
+    "ALTER TABLE retry_decisions ADD COLUMN effective_limit INTEGER",
+    "ALTER TABLE retry_decisions ADD COLUMN policy_id TEXT",
+)
+
 
 @contextmanager
 def _connect(home: Path, *, create: bool = False, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -56,7 +61,7 @@ def _connect(home: Path, *, create: bool = False, write: bool = False) -> Iterat
         conn.execute("PRAGMA foreign_keys=ON")
         with conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if (create and version == 0) or ((create or write) and version == 1):
+            if (create and version == 0) or ((create or write) and version in (1, 2)):
                 conn.execute("BEGIN IMMEDIATE")
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
                 if version == 0:
@@ -67,10 +72,14 @@ def _connect(home: Path, *, create: bool = False, write: bool = False) -> Iterat
                 if version == 1:
                     for statement in _RETRY_SCHEMA:
                         conn.execute(statement)
-                    conn.execute("PRAGMA user_version=2")
-                    version = SCHEMA_VERSION
+                    version = 2
+                if version == 2:
+                    for statement in _DEPLOYMENT_SCHEMA:
+                        conn.execute(statement)
+                    conn.execute("PRAGMA user_version=3")
+                    version = 3
                 conn.commit()
-            if version not in (1, SCHEMA_VERSION):
+            if version not in (1, 2, SCHEMA_VERSION):
                 raise ValueError("Unsupported exploration store schema.")
             yield conn
 
@@ -126,13 +135,13 @@ def append_event(
 
 
 def append_retry_decision(home: Path, run_id: str, event_id: str | None, *, attempt: int,
-                          configured_limit: int, action: str) -> None:
+                          configured_limit: int, effective_limit: int, policy_id: str | None, action: str) -> None:
     with _connect(home, write=True) as conn:
         conn.execute(
-            "INSERT INTO retry_decisions(run_id,event_id,attempt,configured_limit,action) "
-            "SELECT id,?,?,?,? FROM runs WHERE id=? AND started>=? "
+            "INSERT INTO retry_decisions(run_id,event_id,attempt,configured_limit,action,effective_limit,policy_id) "
+            "SELECT id,?,?,?,?,?,? FROM runs WHERE id=? AND started>=? "
             "AND (SELECT COUNT(*) FROM retry_decisions WHERE run_id=?) < ?",
-            (event_id, attempt, configured_limit, action, run_id, _cutoff(), run_id, MAX_EVENTS),
+            (event_id, attempt, configured_limit, action, effective_limit, policy_id, run_id, _cutoff(), run_id, MAX_EVENTS),
         )
 
 
@@ -152,7 +161,7 @@ def show_run(home: Path, run_id: str) -> dict:
     with _connect(home) as conn:
         conn.execute("BEGIN")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        retry_field = "retry_decision_count" if version == 2 else "NULL AS retry_decision_count"
+        retry_field = "retry_decision_count" if version >= 2 else "NULL AS retry_decision_count"
         row = conn.execute(f"SELECT {_RUN_FIELDS}, {retry_field} FROM runs WHERE id=? AND started>=?",
                            (run_id, _cutoff())).fetchone()
         if row is None:
@@ -161,8 +170,10 @@ def show_run(home: Path, run_id: str) -> dict:
         verifications = [dict(event) for event in conn.execute(
             "SELECT recorded,scope,outcome FROM verifications WHERE run_id=? ORDER BY sequence", (run_id,),
         )]
+        deployment_fields = ",effective_limit,policy_id" if version >= 3 else ",NULL AS effective_limit,NULL AS policy_id"
         retry_decisions = [] if row["retry_decision_count"] is None else [dict(decision) for decision in conn.execute(
-            "SELECT event_id,attempt,configured_limit,action FROM retry_decisions WHERE run_id=? ORDER BY sequence",
+            "SELECT event_id,attempt,configured_limit,action" + deployment_fields +
+            " FROM retry_decisions WHERE run_id=? ORDER BY sequence",
             (run_id,),
         )]
     return {"schema_version": version, **dict(row), "events": events, "verifications": verifications,

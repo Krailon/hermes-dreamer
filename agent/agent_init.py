@@ -1338,17 +1338,9 @@ def _apply_agent_section(agent, _agent_cfg):
     agent._platform_hint_overrides = _cfg_dict(_agent_cfg, "platform_hints")
 
     # App-level API retry count (wraps each model API call). Default 3; 1 = single attempt.
-    try:
-        _api_retries = max(int(_agent_section.get("api_max_retries", 3)), 1)
-    except (TypeError, ValueError):
-        _api_retries = 3
-    agent._api_max_retries = _api_retries
-    # Bounded post-exhaustion auto-recovery cycles once retries AND the fallback chain are spent
-    # on a transient outage (agent/turn_recovery_autorecover.py). 0 disables the ladder.
-    try:
-        agent._auto_recovery_cycles = max(int(_agent_section.get("auto_recovery_cycles", 5)), 0)
-    except (TypeError, ValueError):
-        agent._auto_recovery_cycles = 5
+    from agent.exploration_retry_policy import retry_settings
+
+    agent._api_max_retries, agent._auto_recovery_cycles = retry_settings(_agent_section)
 
 
 def _positive_int(raw: Any, *, reject: tuple = ()) -> Optional[int]:

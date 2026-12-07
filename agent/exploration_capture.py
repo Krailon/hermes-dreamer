@@ -159,14 +159,16 @@ def record_request(request_id: str) -> None:
     _advance(capture, "retry" if retry else "continue", api_calls=1)
 
 
-def record_retry_decision(attempt: int, configured_limit: int, *, exhaust: bool) -> None:
+def record_retry_decision(attempt: int, configured_limit: int, *, effective_limit: int,
+                          policy_id: str | None, exhaust: bool) -> None:
     capture = _current.get()
     if capture is None or capture.branch.opened_event is not None:
         return
     capture.retry_decisions += 1
     try:
         store.append_retry_decision(capture.branch.home, capture.branch.run_id, capture.tip, attempt=attempt,
-                                    configured_limit=configured_limit, action="exhaust" if exhaust else "retry")
+                                    configured_limit=configured_limit, effective_limit=effective_limit,
+                                    policy_id=policy_id, action="exhaust" if exhaust else "retry")
     except _STORE_ERRORS:
         capture.trace_incomplete = True
         logger.debug("Exploration capture could not record retry budget decision")

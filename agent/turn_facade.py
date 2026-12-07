@@ -45,6 +45,7 @@ class TurnFacadeMixin:
         from agent.auxiliary_client import scoped_runtime_main
         from agent.conversation_loop import run_conversation
         from agent.exploration_capture import exploration_turn, finish_turn
+        from agent.exploration_retry_policy import deployment_turn
         from agent.portal_tags import (
             reset_affinity_scope, reset_conversation_context, set_affinity_scope,
             set_conversation_context,
@@ -142,7 +143,7 @@ class TurnFacadeMixin:
 
             # Keep the ContextVar scope local (agent tokens may be observed from another thread).
             # A host that owns this thread (Hermes Console) may cancel the turn cross-thread.
-            with (bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
+            with (bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self), deployment_turn(self),
                   exploration_turn(self, relay_turn_cwd or relay_session_cwd) as exploration):
                 try:
                     if lease is not None:
