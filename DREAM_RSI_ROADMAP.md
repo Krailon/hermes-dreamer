@@ -27,12 +27,12 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Exploration event schema | Implemented | Versioned records of exploration decisions and their context. |
 | Trajectory capture and persistence | Implemented | Capture historical agent execution and exploration events for offline analysis. |
 | Offline replay simulator | Implemented — initial scope | Replay recorded decisions without additional LLM calls; identify unsupported counterfactuals. |
-| Bounded exploration policy interface | Implemented — initial scope | Introduce a constrained policy seam for exploration decisions; initial coverage is primarily continue/stop. |
+| Bounded exploration policy interface | Partial | A shared benchmark driver controls starts, refinements, and stopping in live runs and replay. General Hermes orchestration remains to be wired in. |
 | Rich branching and delegation capture | Partial | The benchmark records independent starts and linked refinements. Live delegation, retries, and backtracking remain to be instrumented. |
 | Task-level outcome verification | Partial | The benchmark independently checks exact integer answers and preserves unknowns. Other task verifiers remain to be added. |
 | Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches and reports support, paired outcomes, and recorded cost. Replay of broader Hermes activity remains to be added. |
 | LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Selection uses separate holdout evidence. |
-| Policy sandbox and validation | Partial | Offline evaluation interprets validated JSON rules as data. Live policy authority and resource enforcement remain to be added. |
+| Policy sandbox and validation | Partial | The benchmark interprets JSON rules as data, rechecks holdout evidence before live execution, and enforces a bounded attempt budget in tool-free sessions. Broader runtime integration remains pending. |
 | Shadow deployment and canary testing | To implement | Compare candidates with the incumbent policy before broader deployment. |
 | Policy promotion and rollback | To implement | Version policies, enforce promotion criteria, and restore known-good versions. |
 | Automated recursive improvement cycle | To implement | Connect collection, optimization, validation, promotion and monitoring into a controlled repeatable loop. |
@@ -161,14 +161,31 @@ The fixture suite in `tests/agent/test_exploration_benchmark_replay.py` covers r
 cost accounting, compatibility, malformed proposals, cohort overlap, and holdout regression. The
 Linux run passed 23 targeted collector, replay, and foundation tests and all 14 repository checks.
 Candidate generation was verified through the Hermes auxiliary client with a local scripted provider.
-Live policy execution, broader Hermes activity capture, and promotion remain future work.
+Broader Hermes activity capture and promotion remain future work.
 
 ### Phase 3 — Introduce the modular optimizer
 
-- [ ] Define a versioned optimizer input/output contract.
-- [ ] Implement candidate policy generation from historical verified experience.
-- [ ] Isolate candidate execution and validate the policy's action space and resource limits.
-- [ ] Compare generated policies with the incumbent in offline evaluation.
+- [x] Define versioned benchmark collections, policy artifacts, and learning reports.
+- [x] Generate candidate policies from verified benchmark history and compare them with the incumbent.
+- [x] Run holdout-selected policies in isolated Hermes benchmark sessions with a shared live and replay search driver.
+
+#### Shared live and replay benchmark milestone
+
+```bash
+python -m evals.dream_rsi run --policy learning.json --holdout holdout.json --seed 10 --tasks 1 --budget 4 --output live.json
+python -m evals.dream_rsi replay --input live.json --policy learning.json
+```
+
+Use a seed whose task IDs are disjoint from the supplied holdout. `run` checks the selected policy
+hash, holdout fingerprint, recomputed improvement, and replay support for both policies at the
+requested budget before resolving a provider. It accepts up to 20 tasks and four attempts per task,
+uses the same temporary tool-free sessions as `collect`, and records the policy hash, holdout
+fingerprint, and budget alongside the executed attempts. Replaying the same policy at that budget
+reproduces the recorded path. Other policies may encounter choices the live run never visited.
+
+The Linux run passed 32 targeted tests. The local scripted provider exercised early stopping,
+parent-linked refinement, and replay parity. Negative cases verified evidence rejection before
+provider resolution. Registry, shadow/canary evaluation, promotion, and rollback remain Phase 4 work.
 
 ### Phase 4 — Integrate controlled deployment
 
