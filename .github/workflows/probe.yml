@@ -1,0 +1,16 @@
+name: proof-159572-probe
+on:
+  push:
+    branches: ['proof/159572-*']
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: probe
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          python --version
+          python probe.py
