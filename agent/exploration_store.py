@@ -13,7 +13,7 @@ from uuid import uuid4
 from hermes_constants import mkdir_under_hermes_home
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 RETENTION_SECONDS = 30 * 24 * 60 * 60
 MAX_RUNS = 200
 MAX_EVENTS = 1000
@@ -32,9 +32,17 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS verifications_run ON verifications(run_id)",
 )
 
+_RETRY_SCHEMA = (
+    "ALTER TABLE runs ADD COLUMN retry_decision_count INTEGER",
+    "CREATE TABLE retry_decisions (sequence INTEGER PRIMARY KEY, "
+    "run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, event_id TEXT, "
+    "attempt INTEGER NOT NULL, configured_limit INTEGER NOT NULL, action TEXT NOT NULL)",
+    "CREATE INDEX retry_decisions_run ON retry_decisions(run_id)",
+)
+
 
 @contextmanager
-def _connect(home: Path, *, create: bool = False) -> Iterator[sqlite3.Connection]:
+def _connect(home: Path, *, create: bool = False, write: bool = False) -> Iterator[sqlite3.Connection]:
     db = home / "exploration.sqlite3"
     if create:
         mkdir_under_hermes_home(home)
@@ -42,19 +50,27 @@ def _connect(home: Path, *, create: bool = False) -> Iterator[sqlite3.Connection
             os.close(os.open(db, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         except FileExistsError:
             pass
-    with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=0.05)) as conn:
+    mode = "rw" if create or write else "ro"
+    with closing(sqlite3.connect(db.as_uri() + f"?mode={mode}", uri=True, timeout=0.05)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         with conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if create and version == 0:
+            if (create and version == 0) or ((create or write) and version == 1):
                 conn.execute("BEGIN IMMEDIATE")
-                for statement in _SCHEMA:
-                    conn.execute(statement)
-                conn.execute("INSERT OR IGNORE INTO settings VALUES (1, ?)", (os.urandom(32),))
-                conn.execute("PRAGMA user_version=1")
-                version = SCHEMA_VERSION
-            if version != SCHEMA_VERSION:
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version == 0:
+                    for statement in _SCHEMA:
+                        conn.execute(statement)
+                    conn.execute("INSERT INTO settings VALUES (1, ?)", (os.urandom(32),))
+                    version = 1
+                if version == 1:
+                    for statement in _RETRY_SCHEMA:
+                        conn.execute(statement)
+                    conn.execute("PRAGMA user_version=2")
+                    version = SCHEMA_VERSION
+                conn.commit()
+            if version not in (1, SCHEMA_VERSION):
                 raise ValueError("Unsupported exploration store schema.")
             yield conn
 
@@ -72,17 +88,19 @@ def create_run(home: Path, cwd: str | Path | None) -> str:
     run_id = uuid4().hex
     with _connect(home, create=True) as conn:
         workspace = _workspace_digest(conn, cwd) if cwd else None
-        conn.execute("INSERT INTO runs(id,task_id,workspace,started) VALUES(?,?,?,?)",
+        conn.execute("INSERT INTO runs(id,task_id,workspace,started,retry_decision_count) VALUES(?,?,?,?,0)",
                      (run_id, uuid4().hex, workspace, int(time.time())))
         conn.execute("DELETE FROM runs WHERE started < ?", (_cutoff(),))
         conn.execute("DELETE FROM runs WHERE id IN (SELECT id FROM runs ORDER BY rowid DESC LIMIT -1 OFFSET ?)", (MAX_RUNS,))
     return run_id
 
 
-def finish_run(home: Path, run_id: str, status: str, *, elapsed_ms: int, api_calls: int | None, tokens: int | None) -> None:
-    with _connect(home) as conn:
-        conn.execute("UPDATE runs SET status=?, elapsed_ms=?, api_calls=?, tokens=? WHERE id=?",
-                     (status, elapsed_ms, api_calls, tokens, run_id))
+def finish_run(home: Path, run_id: str, status: str, *, elapsed_ms: int, api_calls: int | None,
+               tokens: int | None, retry_decision_count: int, trace_incomplete: bool) -> None:
+    with _connect(home, write=True) as conn:
+        conn.execute("UPDATE runs SET status=?, elapsed_ms=?, api_calls=?, tokens=?, retry_decision_count=?, "
+                     "truncated=MAX(truncated, ?) WHERE id=?",
+                     (status, elapsed_ms, api_calls, tokens, retry_decision_count, trace_incomplete, run_id))
 
 
 def append_event(
@@ -91,7 +109,7 @@ def append_event(
     api_calls: int | None = None, tokens: int | None = None, tool_calls: int | None = None,
     restored_id: str | None = None,
 ) -> bool:
-    with _connect(home) as conn:
+    with _connect(home, write=True) as conn:
         conn.execute("BEGIN IMMEDIATE")
         if not conn.execute("SELECT 1 FROM runs WHERE id=? AND started>=?", (run_id, _cutoff())).fetchone():
             return False
@@ -105,6 +123,17 @@ def append_event(
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (event_id, run_id, branch_id, parent_id, action, status, mode, elapsed_ms, api_calls, tokens, tool_calls, restored_id),
         ).rowcount)
+
+
+def append_retry_decision(home: Path, run_id: str, event_id: str | None, *, attempt: int,
+                          configured_limit: int, action: str) -> None:
+    with _connect(home, write=True) as conn:
+        conn.execute(
+            "INSERT INTO retry_decisions(run_id,event_id,attempt,configured_limit,action) "
+            "SELECT id,?,?,?,? FROM runs WHERE id=? AND started>=? "
+            "AND (SELECT COUNT(*) FROM retry_decisions WHERE run_id=?) < ?",
+            (event_id, attempt, configured_limit, action, run_id, _cutoff(), run_id, MAX_EVENTS),
+        )
 
 
 _RUN_FIELDS = "id,task_id,started,status,elapsed_ms,api_calls,tokens,truncated"
@@ -121,14 +150,23 @@ def show_run(home: Path, run_id: str) -> dict:
     if not (home / "exploration.sqlite3").is_file():
         raise ValueError("No capture with that ID in this profile.")
     with _connect(home) as conn:
-        row = conn.execute(f"SELECT {_RUN_FIELDS} FROM runs WHERE id=? AND started>=?", (run_id, _cutoff())).fetchone()
+        conn.execute("BEGIN")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        retry_field = "retry_decision_count" if version == 2 else "NULL AS retry_decision_count"
+        row = conn.execute(f"SELECT {_RUN_FIELDS}, {retry_field} FROM runs WHERE id=? AND started>=?",
+                           (run_id, _cutoff())).fetchone()
         if row is None:
             raise ValueError("No capture with that ID in this profile.")
         events = [dict(event) for event in conn.execute("SELECT * FROM events WHERE run_id=? ORDER BY sequence", (run_id,))]
         verifications = [dict(event) for event in conn.execute(
             "SELECT recorded,scope,outcome FROM verifications WHERE run_id=? ORDER BY sequence", (run_id,),
         )]
-    return {"schema_version": SCHEMA_VERSION, **dict(row), "events": events, "verifications": verifications,
+        retry_decisions = [] if row["retry_decision_count"] is None else [dict(decision) for decision in conn.execute(
+            "SELECT event_id,attempt,configured_limit,action FROM retry_decisions WHERE run_id=? ORDER BY sequence",
+            (run_id,),
+        )]
+    return {"schema_version": version, **dict(row), "events": events, "verifications": verifications,
+            "retry_decisions": retry_decisions,
             "outcome": verifications[-1]["outcome"] if verifications else "unknown"}
 
 
@@ -150,7 +188,7 @@ def check_workspace(home: Path, run_id: str, cwd: Path) -> None:
 
 
 def attach_verification(home: Path, run_id: str, cwd: Path, *, scope: str, outcome: str) -> None:
-    with _connect(home) as conn:
+    with _connect(home, write=True) as conn:
         conn.execute("BEGIN IMMEDIATE")
         _require_workspace(conn, run_id, cwd)
         conn.execute("INSERT INTO verifications(run_id,recorded,scope,outcome) VALUES(?,?,?,?)",
