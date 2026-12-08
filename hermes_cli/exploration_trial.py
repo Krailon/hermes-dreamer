@@ -1,6 +1,7 @@
 """Paired trials of runtime retry policies on explicitly supplied repository tasks."""
 
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import json
 import os
@@ -55,6 +56,17 @@ class TrialSetup:
     identity: dict
     profile_settings: dict
     deployment: bool
+    command_guard: Callable[[str], bool] | None = None
+    remaining: Callable[[], float] | None = None
+    parent: object | None = None
+    retry_policy: RetryPolicy | None = None
+    retry_policy_id: str | None = None
+
+    def timeout(self, seconds: int) -> float:
+        remaining = min(seconds, self.remaining()) if self.remaining is not None else seconds
+        if remaining <= 0:
+            raise TimeoutError("The verified search time budget is exhausted.")
+        return remaining
 
 
 def _strings(value: dict, limits: dict[str, int]) -> None:
@@ -111,7 +123,7 @@ def learning_candidate(report: object) -> RetryPolicy:
     return RetryPolicy.from_json(report["candidate"])
 
 
-def _snapshot(task: Task, archive: Path) -> None:
+def _snapshot(task: Task, archive: Path, *, timeout=None) -> None:
     from hermes_platform.resolver import locate_command
 
     git = locate_command("git").command
@@ -121,22 +133,39 @@ def _snapshot(task: Task, archive: Path) -> None:
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH="1",
                GIT_CEILING_DIRECTORIES=str(task.repository.parent))
     cmd = [*git, "-C", str(task.repository), "-c", "protocol.allow=never"]
-    checked = subprocess.run([*cmd, "cat-file", "-t", task.commit], env=env, capture_output=True, timeout=30, check=False)
+    check_timeout = timeout(30) if timeout is not None else 30
+    checked = subprocess.run([*cmd, "cat-file", "-t", task.commit], env=env, capture_output=True, timeout=check_timeout, check=False)
     if checked.returncode or checked.stdout.strip() != b"commit":
         raise ValueError(f"Trial task {task.id} does not resolve to a local Git commit.")
+    archive_timeout = timeout(60) if timeout is not None else 60
     result = subprocess.run([*cmd, "archive", "--format=tar", f"--output={archive}", task.commit],
-                            env=env, capture_output=True, timeout=60, check=False)
+                            env=env, capture_output=True, timeout=archive_timeout, check=False)
     if result.returncode:
         raise ValueError(f"Could not archive the pinned commit for trial task {task.id}.")
 
 
+@contextmanager
+def _child_scope(parent, child):
+    from tools.delegate_tool_child_run import _attach_child, _detach_child
+
+    if parent is not None:
+        _attach_child(parent, child)
+    try:
+        yield
+    finally:
+        if parent is not None:
+            _detach_child(parent, child)
+
+
 def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialManifest, policy: RetryPolicy | None,
-               comparator: RetryPolicy | None, home: Path) -> dict:
+               comparator: RetryPolicy | None, home: Path, *, delegation: dict | None = None) -> dict:
+    from agent.exploration_interactive import trial_children
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     from gateway.session_context import scoped_current_session_id
     from hermes_cli.config import atomic_config_replace
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from run_agent import AIAgent
+    from tools.delegate_tool_config import gateway_delegation_inline_scope
     from tools.registry import registry
 
     closed = Event()
@@ -150,7 +179,9 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
         with command_lock:
             if closed.is_set():
                 return json.dumps({"error": "The trial arm has finished."})
-            result = setup.docker.run(workspace, command, timeout=manifest.budgets["command_seconds"])
+            if setup.command_guard is not None and not setup.command_guard(command):
+                return json.dumps({"error": "The profile blocked this command."})
+            result = setup.docker.run(workspace, command, timeout=setup.timeout(manifest.budgets["command_seconds"]))
         if result.exit_code is None:
             return json.dumps({"error": "The sandbox command timed out or could not complete."})
         return json.dumps({"returncode": result.exit_code, "output": result.output})
@@ -163,17 +194,23 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
         scope = registry.current_scope_key()
         registry.register(name=_TOOL, toolset=_TOOL, schema=_TOOL_SCHEMA, handler=terminal, scope=scope)
         try:
-            with scoped_current_session_id(), closing(AIAgent(
+            toolsets = [_TOOL] if delegation is None else [_TOOL, "delegation"]
+            with scoped_current_session_id(), gateway_delegation_inline_scope(delegation is not None), closing(AIAgent(
                 provider=route["provider"], base_url=route["base_url"], api_mode=route["api_mode"],
                 api_key=route.get("api_key"), model=manifest.model, platform="cli", cwd=str(home),
-                enabled_toolsets=[_TOOL], quiet_mode=True, skip_context_files=True, skip_memory=True,
+                enabled_toolsets=toolsets, quiet_mode=True, skip_context_files=True, skip_memory=True,
                 skip_background_review=True, fallback_model={}, max_iterations=manifest.budgets["max_iterations"],
-                run_budget_seconds=manifest.budgets["turn_seconds"],
-            )) as agent, trial_turn(agent, policy, comparator, route=setup.identity if setup.deployment else None) as observations:
-                if agent.valid_tool_names != {_TOOL} or agent_route_identity(agent) != setup.identity:
+                run_budget_seconds=setup.timeout(manifest.budgets["turn_seconds"]),
+            )) as agent, trial_turn(agent, policy or setup.retry_policy, comparator,
+                                    route=setup.identity if setup.deployment else None) as observations, (
+                trial_children(agent, delegation["max_children"]) if delegation is not None else nullcontext()
+            ) as child_metrics:
+                expected = {_TOOL} if delegation is None else {_TOOL, "delegate_task"}
+                if agent.valid_tool_names != expected or agent_route_identity(agent) != setup.identity:
                     raise ValueError("The trial agent could not bind its restricted sandbox tool and pinned route.")
                 started = monotonic()
-                result = agent.run_conversation(task.prompt)
+                with _child_scope(setup.parent, agent):
+                    result = agent.run_conversation(task.prompt)
                 elapsed = round((monotonic() - started) * 1000)
         finally:
             # A tool worker may still be unwinding after cancellation. Seal the
@@ -186,8 +223,11 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
         reset_hermes_home_override(home_token)
     if result.get("interrupted"):
         raise KeyboardInterrupt
-    return {"root_harness_requests": observations.requests, "interventions": observations.interventions,
-            "tokens": result.get("total_tokens"), "turn_elapsed_ms": elapsed}
+    metrics = {"root_harness_requests": observations.requests, "interventions": observations.interventions,
+               "tokens": result.get("total_tokens"), "turn_elapsed_ms": elapsed}
+    if child_metrics is not None:
+        metrics.update(child_requests=child_metrics.child_requests, children=child_metrics.used, refusals=child_metrics.refusals)
+    return metrics
 
 
 def _verification(exit_code: int | None) -> str:
@@ -208,7 +248,8 @@ def trial_recommendation(pairs: list[dict]) -> dict:
             "baseline_requests": base_requests, "candidate_requests": candidate_requests}
 
 
-def prepare_trial(manifest: TrialManifest, *, deployment: bool = False) -> TrialSetup:
+def prepare_trial(manifest: TrialManifest, *, deployment: bool = False,
+                  remaining: Callable[[], float] | None = None) -> TrialSetup:
     from agent.safe_worker_policy import safe_worker_enabled
     from hermes_cli.config import load_config_readonly
     from hermes_cli.managed_scope import pinned_terminal_backend
@@ -216,7 +257,7 @@ def prepare_trial(manifest: TrialManifest, *, deployment: bool = False) -> Trial
 
     if safe_worker_enabled() or pinned_terminal_backend() not in (None, "docker"):
         raise ValueError("The active terminal policy does not allow local Docker trials.")
-    docker = TrialDocker(manifest.image)
+    docker = TrialDocker(manifest.image) if remaining is None else TrialDocker(manifest.image, remaining=remaining)
     config = load_config_readonly()
     agent_config = config.get("agent")
     attempts, recovery = retry_settings(agent_config if isinstance(agent_config, dict) else {})

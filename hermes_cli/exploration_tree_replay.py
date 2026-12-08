@@ -22,6 +22,8 @@ class RecordedTree:
     attempt_limit: int
     attempts: dict[str, dict]
     decisions: list[dict]
+    commit: str | None
+    verifier_digest: str | None
 
     @classmethod
     def from_dict(cls, raw: object) -> "RecordedTree":
@@ -39,7 +41,7 @@ class RecordedTree:
         if len(attempts) > limit:
             raise ValueError("The tree contains more observations than its recorded attempt limit.")
         decisions = _read_decisions(raw.get("decisions"), slots, status)
-        return cls(run_id, task_id, status, bounds, limit, attempts, decisions)
+        return cls(run_id, task_id, status, bounds, limit, attempts, decisions, raw.get("commit"), raw.get("verifier_digest"))
 
 
 def _read_bounds(raw: object) -> tuple[Bounds, int]:

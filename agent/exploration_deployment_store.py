@@ -51,6 +51,18 @@ def read_active(home: Path) -> dict | None:
     return None
 
 
+def read_active_lane(home: Path, lane: str) -> dict | None:
+    path = home / _FILENAME
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as connection:
+        _check_version(connection)
+        row = connection.execute(
+            "SELECT json_extract(body, ?) FROM deployment WHERE id=1", (f"$.lanes.{lane}.active",),
+        ).fetchone()
+        return json.loads(row[0]) if row and row[0] is not None else None
+
+
 class Registry:
     def __init__(self, home: Path, connection: sqlite3.Connection):
         self.home = home

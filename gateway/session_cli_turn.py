@@ -12,7 +12,7 @@ from contextvars import ContextVar
 
 from hermes_state_runtime import RuntimeStoreError
 
-_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch')
+_SUBMIT_FIELDS = ('turn_author', 'api_text', 'model_override', 'clarify_batch', 'exploration_cli', 'verified_task')
 _API_TEXT_LIMIT = 1_000_000
 _cli_turn: ContextVar[tuple | None] = ContextVar('cli_turn', default=None)
 
@@ -59,6 +59,23 @@ def admit_cli_turn(params):
         # request (main's batch panel: classic CLI, Ink TUI). Viewers that never set it (an ACP
         # editor, a raw WebSocket client) answer per-question cards.
         committed['clarify_batch'] = True
+    if 'exploration_cli' in params or 'verified_task' in params:
+        if params.get('exploration_cli') is not True or params.get('finite'):
+            raise RuntimeStoreError('invalid_params')
+        committed['exploration_cli'] = True
+        if 'verified_task' in params:
+            from hermes_cli.exploration_task_turn import TaskRequest
+
+            task_id = params['verified_task']
+            if not isinstance(task_id, str) or params.get('attachments'):
+                raise RuntimeStoreError('invalid_params')
+            try:
+                request = TaskRequest(task_id)
+            except ValueError as exc:
+                raise RuntimeStoreError('invalid_params') from exc
+            if params.get('text') != request:
+                raise RuntimeStoreError('invalid_params')
+            committed['verified_task'] = task_id
     return {'cli_turn_v1': committed} if committed else {}
 
 
@@ -155,6 +172,21 @@ def classic_cli_turn(turn):
     except RuntimeStoreError:  # a route whose frozen policy is not restored: not a CLI viewer turn
         return False
     return policy is not None and policy.platform == 'cli'
+
+
+@contextmanager
+def exploration_turn(turn, agent, kwargs):
+    fields = cli_turn(turn._ctx.inbound_message_id)
+    if not fields.get('exploration_cli') or not classic_cli_turn(turn):
+        yield
+        return
+    from agent.exploration_interactive import interactive_cli
+    from hermes_cli.exploration_task_turn import TaskRequest, prelude
+
+    if task := fields.get('verified_task'):
+        kwargs['prelude'] = prelude(agent, TaskRequest(task))
+    with interactive_cli(agent):
+        yield
 
 
 def clarify_batch_turn(turn):

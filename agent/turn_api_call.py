@@ -99,10 +99,12 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
+        from agent.exploration_interactive import record_child_request
         from agent.exploration_retry_policy import trial_record_request
 
         record_request(api_request_id)
         trial_record_request(agent)
+        record_child_request(agent)
         if _use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner

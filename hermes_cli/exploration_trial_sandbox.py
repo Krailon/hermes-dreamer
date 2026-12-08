@@ -37,7 +37,10 @@ class WorkspaceUnavailable(ValueError):
 
 
 class TrialDocker:
-    def __init__(self, image: str):
+    _remaining = None
+
+    def __init__(self, image: str, *, remaining=None):
+        self._remaining = remaining
         executable = find_docker()
         if not executable:
             raise ValueError("Paired trials require a local Docker executable and daemon.")
@@ -55,7 +58,15 @@ class TrialDocker:
                 raise ValueError("The trial image must provide /bin/sh, tar, and a writable /workspace.")
 
     def _control(self, *args: str):
-        return run_capture([self.executable, *args], timeout=20)
+        # Cleanup still needs to remove the isolated workspace after a deadline or interrupt.
+        cleanup = args[0] == "rm" or args[:2] in {("volume", "rm"), ("volume", "inspect"), ("container", "inspect")}
+        return run_capture([self.executable, *args], timeout=20 if cleanup else self._timeout(20))
+
+    def _timeout(self, seconds: float) -> float:
+        timeout = min(seconds, self._remaining()) if self._remaining is not None else seconds
+        if timeout <= 0:
+            raise TimeoutError("The verified search time budget is exhausted.")
+        return timeout
 
     def _require_local_daemon(self) -> None:
         host = None if os.environ.get("DOCKER_CONTEXT") else os.environ.get("DOCKER_HOST")
@@ -118,7 +129,7 @@ class TrialDocker:
             with self._container(workspace, command) as name:
                 if name is None:
                     return CommandResult(None)
-                output = self._start(name, source, timeout)
+                output = self._start(name, source, self._timeout(timeout))
                 return CommandResult(self._exit_code(name), output)
         except subprocess.TimeoutExpired:
             return CommandResult(None)
@@ -140,6 +151,7 @@ class TrialDocker:
         digest = sha256()
         problems: list[Exception] = []
         args = [self.executable, "start", "--attach", name]
+        timeout = self._timeout(60)
         with archive.open("xb") as target, subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ) as process:
@@ -157,7 +169,7 @@ class TrialDocker:
                     if process.poll() is None:
                         process.kill()
 
-            self._wait_for_output(process, drain, timeout=60)
+            self._wait_for_output(process, drain, timeout=timeout)
             if problems:
                 if isinstance(problems[0], SnapshotUnavailable):
                     raise problems[0]

@@ -748,7 +748,8 @@ class GatewayAgent:
         return "\n\n".join(t for t in texts if t), attachments
 
     def run_conversation(self, user_message, conversation_history=None, stream_callback=None,
-                         task_id=None, persist_user_message=None, turn_author=None, **_kw):
+                         task_id=None, persist_user_message=None, turn_author=None, *,
+                         exploration_cli=False, verified_task=None, **_kw):
         turn = self._turn = _Turn(self.session_id)  # first: a turn main gave up on stops consuming
         history = list(conversation_history or [])
         self._turn_ask_index = len(history)  # the staged ask's row in this turn's transcript
@@ -775,6 +776,15 @@ class GatewayAgent:
                 if notice:
                     return self._unadmitted(history, user_message, notice)
                 params = self._submit_params(user_message, persist_user_message, turn_author)
+                if exploration_cli and not params.get("finite"):
+                    description = self.connection.call("runtime.describe")
+                    if "interactive-exploration-v1" in description.get("capabilities", ()):
+                        params["exploration_cli"] = True
+                        if verified_task is not None:
+                            params["verified_task"] = verified_task
+                    elif verified_task is not None:
+                        self._give_back_turn_route()
+                        return self._unadmitted(history, user_message, "The gateway needs the interactive exploration protocol.")
                 if self._stop(turn)():
                     raise CallStopped("prompt.submit")
                 receipt = self.connection.call("prompt.submit", **{**params, "session_id": turn.session_id})

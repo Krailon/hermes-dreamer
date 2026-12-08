@@ -58,7 +58,8 @@ DEFAULT_CONFIG = {
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
     "attachments": {"storage": "hermes-home"},
-    "exploration": {"capture": False},
+    "exploration": {"capture": False, "search": {"enabled": False, "tasks_manifest": None},
+                    "delegation": {"enabled": False}},
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).

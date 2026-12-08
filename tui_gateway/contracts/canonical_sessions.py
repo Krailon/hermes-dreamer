@@ -232,6 +232,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # The native CLI owner explicitly selected this task in the current turn.
+    exploration_cli: bool = False
+    verified_task: str | None = None
 
 
 class CanonicalVoiceStopped(Result):

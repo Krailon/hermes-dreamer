@@ -66,3 +66,35 @@ async def test_only_the_local_cli_owner_may_submit_an_unattended_turn(monkeypatc
         for connection in (cli_owner, operator, dashboard):
             await connection.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_verified_repository_task_requires_native_interactive_cli_admission(monkeypatch):
+    from gateway import run
+    from hermes_constants import get_hermes_home
+    from hermes_state_runtime import list_session_admissions
+
+    home = get_hermes_home()
+    monkeypatch.setattr(run, '_hermes_home', home)
+    (home / 'config.yaml').write_text(json.dumps({'model': {'provider': 'custom', 'default': 'm',
+                                                            'base_url': 'http://127.0.0.1:1/v1'}}))
+    store, _runner, authority, dashboard = _owner(home)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    owner = _native(authority, 'me')
+    try:
+        for transport in (owner, dashboard):
+            created = await _rpc(transport, 'session.create', request_id='verified', source='cli', cwd=str(home), toolsets=[])
+            sid = created['result']['session_id']
+            result = await _rpc(transport, 'prompt.submit', session_id=sid, input_id='verified',
+                                text='Run verified repository task sample', exploration_cli=True, verified_task='sample')
+            if transport is dashboard:
+                assert result.get('error', {}).get('message') == 'permission_denied', result
+                assert not list_session_admissions(authority.db, session_id=sid)
+            else:
+                assert result['result']['status'] == 'queued', result
+                row, = list_session_admissions(authority.db, session_id=sid)
+                assert row['payload']['cli_turn_v1'] == {'exploration_cli': True, 'verified_task': 'sample'}
+    finally:
+        await owner.close()
+        await dashboard.close()
+        store.close_all_db_handles()

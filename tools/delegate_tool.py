@@ -625,6 +625,30 @@ def delegate_task(
     if err:
         return tool_error(err)
 
+    from agent.exploration_interactive import child_budget
+
+    budget = child_budget(parent_agent) if credentials_cfg is None else None
+    requested = len(runnable)
+    if budget is not None and not budget.reserve(requested):
+        return tool_error(f"This turn's delegated child ceiling is {budget.limit}. Continue the remaining work inline.",
+                          policy_id=budget.policy_id)
+    children = []
+    try:
+        children, error, batch = _prepare_spawn(task_list, task_schemas, task_images, routes, parent_agent, creds,
+                                                context, top_role, max_children, default_max_iter, refused)
+        if error:
+            return tool_error(error)
+    finally:
+        if budget is not None:
+            budget.release(requested - len(children))
+    from agent.exploration_interactive import meter_children
+
+    meter_children(children)
+    return _run_batch(batch, background)
+
+
+def _prepare_spawn(task_list, task_schemas, task_images, routes, parent_agent, creds,
+                   context, top_role, max_children, default_max_iter, refused):
     overall_start = time.monotonic()
     # Live transcripts: cache/delegation/live/<id>/task-<n>.log per task, a side channel with zero effect on message
     # content or prompt caching. Best-effort: on failure live_paths is empty and delegation proceeds.
@@ -655,13 +679,13 @@ def delegate_task(
         live_deleg_id=live_deleg_id, live_writers=live_writers, task_images=task_images,
     )
     if err:
-        return tool_error(err)
+        return [], err, None
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
         live_home=_live_home, refused=refused,
     )
-    return _run_batch(batch, background)
+    return children, None, batch
 
 
 # ── OpenAI function-calling schema ──────────────────────────────────────────

@@ -95,6 +95,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                cli_only=True, desktop="terminal"),
     CommandDef("history", "Show conversation history", "Session",
                cli_only=True),
+    CommandDef("explore-task", "Run a configured verified repository task", "Session",
+               cli_only=True, args_hint="<task-id>"),
     CommandDef("save", "Export the current conversation (bare /save shows usage)", "Session",
                args_hint="<json|md|html> [filename] [redact]"),
     CommandDef("retry", "Retry the last message (resend to agent)", "Session"),

@@ -11190,6 +11190,23 @@
             "default": false,
             "title": "Clarify Batch",
             "type": "boolean"
+          },
+          "exploration_cli": {
+            "default": false,
+            "title": "Exploration Cli",
+            "type": "boolean"
+          },
+          "verified_task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Verified Task"
           }
         },
         "required": [

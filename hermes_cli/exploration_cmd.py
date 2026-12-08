@@ -84,6 +84,55 @@ def build_exploration_parser(subparsers) -> None:
             command.add_argument("--confirmation-tasks", type=Path, help="Independent confirmation task manifest JSON")
             command.add_argument("--auto-promote", action="store_true", help="Authorize one automatic activation on this invocation")
         command.set_defaults(func=_deploy)
+    for lane in ("search", "delegation"):
+        _policy_commands(rollout, lane)
+
+
+def _policy_commands(rollout, lane: str) -> None:
+    parser = rollout.add_parser(lane, help=f"Manage the profile's {lane} policy")
+    commands = parser.add_subparsers(dest="policy_command", required=True)
+    for action in ("stage", "canary", "promote", "monitor", "status", "disable", "rollback"):
+        command = commands.add_parser(action)
+        if action == "stage":
+            if lane == "search":
+                for name in ("report", "train", "holdout"):
+                    command.add_argument(f"--{name}", required=True, type=Path)
+            else:
+                command.add_argument("--max-children", required=True, type=int)
+        if action in {"canary", "promote"}:
+            command.add_argument("--candidate", required=True)
+        if action in {"canary", "monitor"}:
+            command.add_argument("--tasks", required=True, type=Path)
+        command.set_defaults(func=_deploy_policy, policy_lane=lane)
+
+
+def _deploy_policy(args) -> None:
+    from agent.exploration_deployment_store import open_registry
+    from hermes_cli import exploration_policy_deploy as rollout
+    from hermes_cli.exploration_trial import read_manifest
+
+    command, lane = args.policy_command, args.policy_lane
+    handlers = {
+        "stage": lambda registry: rollout.stage(registry, lane, args),
+        "canary": lambda registry: rollout.canary(registry, lane, args.candidate, read_manifest(args.tasks)),
+        "promote": lambda registry: rollout.promote(registry, lane, args.candidate),
+        "monitor": lambda registry: rollout.monitor(registry, lane, read_manifest(args.tasks)),
+        "disable": lambda registry: rollout.restore(registry, lane, "disabled"),
+        "rollback": lambda registry: rollout.restore(registry, lane, "rolled_back"),
+        "status": lambda registry: rollout.status(registry, lane),
+    }
+    try:
+        with open_registry(get_hermes_home().resolve(), create=command in {"stage", "disable"}) as registry:
+            if registry is None and command != "status":
+                raise ValueError("No exploration policy has been staged in this profile.")
+            with redirect_stdout(sys.stderr):
+                result = handlers[command](registry)
+            print(json.dumps(result, indent=2))
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, RuntimeError, sqlite3.Error, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Exploration deployment failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 def _list(_args) -> None:

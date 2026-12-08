@@ -33,10 +33,14 @@ class IterationBudget:
 
     def consume(self) -> bool:
         """Try to consume one iteration.  Returns True if allowed."""
+        return self.reserve(1)
+
+    def reserve(self, count: int, *, keep: int = 0) -> bool:
+        """Charge a bounded batch while preserving capacity for the owning turn."""
         with self._lock:
-            if self._used >= self.max_total:
+            if self._used + count + keep > self.max_total:
                 return False
-            self._used += 1
+            self._used += count
             return True
 
     def refund(self) -> None:
