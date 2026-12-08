@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from itertools import chain
 import re
+from sys import float_info
 
 from hermes_cli.exploration_frontier import STOP, ActionPlan, Attempt, Bounds, Frontier, SelectionError
 from hermes_cli.exploration_search_policy import SearchPolicy
@@ -75,6 +76,10 @@ def _is_measurement(value: object) -> bool:
     return value is None or (type(value) is int and value >= 0)
 
 
+def is_score(value: object) -> bool:
+    return type(value) in (float, int) and 0 <= value <= float_info.max
+
+
 def _validate_observation(record: dict, attempt: Attempt) -> None:
     if (type(record.get("branch_id")) is not int or record["branch_id"] != attempt.branch_id
             or "parent_id" not in record or record["parent_id"] != attempt.parent_id):
@@ -84,6 +89,12 @@ def _validate_observation(record: dict, attempt: Attempt) -> None:
         raise ValueError(f"Invalid verification outcome for attempt {attempt.id}.")
     if result.get("exit_code") is not None and type(result["exit_code"]) is not int:
         raise ValueError(f"Invalid verification exit code for attempt {attempt.id}.")
+    if "score" in result:
+        score = result["score"]
+        outcome = result["outcome"]
+        if not ((outcome == "unknown" and score is None) or
+                (is_score(score) and ((outcome == "pass" and score > 0) or (outcome == "fail" and score == 0)))):
+            raise ValueError(f"Invalid verification score for attempt {attempt.id}.")
     output = record.get("output_digest")
     if output is None:
         if result["outcome"] != "unknown":
@@ -177,13 +188,28 @@ def _report(tree: RecordedTree, budget: int, decisions: list[dict], observed: li
         known = [record[field] for record in observed if record.get(field) is not None]
         costs[name] = {"known_sum": sum(known), "missing_attempts": len(observed) - len(known)}
     prefix_outcome = _outcome(counts)
-    return {"version": 1, "kind": "repository-tree-replay", "run_id": tree.run_id, "task_id": tree.task_id,
+    report = {"version": 1, "kind": "repository-tree-replay", "run_id": tree.run_id, "task_id": tree.task_id,
             "source_status": tree.status, "budget": budget, "status": status,
             "outcome": prefix_outcome if status == "completed" else "unknown", "prefix_outcome": prefix_outcome,
             "decisions": decisions, "attempt_ids": [record["attempt_id"] for record in observed],
             "coverage": {"requested_attempts": requested, "replayed_attempts": len(observed),
                          "fraction": len(observed) / requested if requested else None},
             "verifier_outcomes": counts, "costs": costs, "failure": failure}
+    if any("score" in record["verification"] for record in tree.attempts.values()):
+        known_scores = [record["verification"]["score"] for record in observed
+                        if record["verification"].get("score") is not None]
+        report["scores"] = {"prefix_best": max(known_scores, default=None),
+                            "missing_attempts": len(observed) - len(known_scores)}
+    return report
+
+
+def replay_live_path(raw: dict, policy: SearchPolicy, budget: int) -> dict:
+    tree = RecordedTree.from_dict(raw)
+    result = replay_tree(tree, policy, budget=budget)
+    if (tree.status != "completed" or tree.attempt_limit != budget or result["decisions"] != tree.decisions
+            or result["coverage"]["replayed_attempts"] != len(tree.attempts)):
+        result.update(status="unsupported", outcome="unknown", failure={"code": "live_path_mismatch"})
+    return result
 
 
 def replay_tree(tree: RecordedTree, plan: ActionPlan | SearchPolicy | None = None, *, budget: int | None = None) -> dict:

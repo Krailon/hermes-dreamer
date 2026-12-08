@@ -670,6 +670,94 @@ HERMES_TEST_DOCKER_IMAGE=debian:trixie-20261020-slim@sha256:62bd423aeee912639ca8
   scripts/run_tests.sh tests/hermes_cli/test_exploration_policy_deploy.py
 ```
 
+### Phase 11 — Benchmark against upstream CPU workloads
+
+- [x] Integrate the pinned SimpleTES math and Lasso workloads with Hermes’s Docker benchmark runner.
+- [x] Compare fixed and learned search using numeric scores, measured requests, and replay coverage.
+- [ ] Run the hosted Lasso smoke and the small paired math pilot with an approved model and budget.
+
+The benchmark uses the [SimpleTES revision pinned by Dream-RSI](https://github.com/google-research/dream-rsi/blob/main/scripts/fetch_tasks.sh).
+The prepare command downloads the problem statements, seeds, and scorers into the workspace and
+records their hashes and license. Each arm starts from the same pinned Git seed. Math programs
+submit data from one networkless container to the upstream scorer in another. The Lasso scorer
+compiles and times the solver inside its own disposable workspace.
+
+```bash
+docker build -t hermes-dream-rsi-cpu -f evals/dream_rsi/upstream.Dockerfile evals/dream_rsi
+image="$(docker image inspect --format '{{.Id}}' hermes-dream-rsi-cpu)"
+work="$(mktemp -d)"
+python -m evals.dream_rsi upstream prepare --workspace "$work"
+python -m evals.dream_rsi upstream smoke --workspace "$work" --image "$image" \
+  --output "$work/seeds" --seed-only
+```
+
+All five published seeds scored successfully in the local Docker check, with zero model calls.
+The image ID was
+`sha256:f19db599d44e5c08c2622912410967f4f3e13073371dc59e83a53ed50e700f60`.
+
+| Seed | Upstream combined score |
+| --- | ---: |
+| Sum–Difference | 1.059793 |
+| Autocorrelation | 0.460858 |
+| Circle Packing 26 | 1.390317 |
+| Circle Packing 32 | 1.722894 |
+| Lasso path | 0.033750 |
+
+The Lasso score depends on machine timing and the evaluator’s sampled inputs.
+
+The hosted commands require an explicit Hermes provider and model that resolve to a chat
+completions route. Use an approved provider project before running them. A full pilot schedules
+at most 34 exploration attempts and two policy proposal calls. Each attempt has an eight-iteration
+limit, a 180-second turn budget, and a 2,048-token output cap per model response.
+
+```bash
+python -m evals.dream_rsi upstream smoke --workspace "$work" --image "$image" \
+  --output "$work/lasso" --provider "$provider" --model "$model"
+python -m evals.dream_rsi upstream compare --workspace "$work" --image "$image" \
+  --output "$work/compare" --provider "$provider" --model "$model"
+```
+
+The pilot trains on Sum–Difference and checks its nomination on Autocorrelation. If a policy
+qualifies, the frozen policy and FIFO each run on Circle Packing 26 and 32 at budgets two and four.
+Each report includes best scores, measured requests and tokens, elapsed time, replay coverage,
+and unscored attempts. Candidate rejection scores zero. Unavailable measurements are recorded
+as unknown. A comparison counts as an improvement only if every measured best score is
+preserved, total request cost stays at or below the incumbent’s, and either scores or request
+cost improve. When no policy qualifies, the learning report records the reason.
+
+The default tests cover score handling and replay. Use the CPU image to run the scripted
+end-to-end comparison through Docker.
+
+```bash
+HERMES_TEST_DOCKER_IMAGE="$image" scripts/run_tests.sh tests/evals/test_dream_rsi_upstream.py
+```
+
+The scripted Docker fixture preserved every measured score and cut root requests from 24 to 8
+across its four final pairs, with full replay coverage and no unknown scores. It uses controlled
+model responses and a fixture scorer.
+
+A second Docker run used the published math scorers and a loopback model that kept each pinned
+seed program. Its scripted proposer emitted the rule to stop after a valid result. This compares
+the cost of that rule against FIFO under fixed model behavior. All four final pairs had full
+replay coverage and zero unknown scores.
+
+| Final task | Attempt budget | Score in both arms | FIFO requests | Learned requests |
+| --- | ---: | ---: | ---: | ---: |
+| Circle Packing 26 | 2 | 1.390317 | 4 | 2 |
+| Circle Packing 32 | 2 | 1.722894 | 4 | 2 |
+| Circle Packing 26 | 4 | 1.390317 | 8 | 2 |
+| Circle Packing 32 | 4 | 1.722894 | 8 | 2 |
+
+The final arms used 2,760 versus 920 reported fixture tokens and 46.289 versus 15.135 seconds
+of summed attempt time. These totals cover final evaluation. The separate training and holdout
+collections and two proposal calls are recorded in the benchmark workspace.
+
+The paid pytest smoke uses the existing `live` marker. Set
+`HERMES_TEST_DREAM_RSI_LIVE_SPEC` to a path outside the checkout containing a JSON object
+with `workspace`, `provider`, `model`, `credential_file`, and `credential_env`.
+The credential file is an operator-provided dotenv file. Select the marked test explicitly
+with `-m live --file-retries 0 --file-timeout 1800`.
+
 ## 6. Guidance for Codex
 
 Continue with the first open phase. Read repository-level and applicable nested `AGENTS.md` instructions before editing. Inspect the current code for the relevant entry points and interfaces. Report the baseline test results, the actual feature status, and a small first implementation milestone grounded in the code.

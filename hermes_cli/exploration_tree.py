@@ -1,6 +1,6 @@
 """Collect a bounded, verified discovery tree on one pinned repository task."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
@@ -21,6 +21,9 @@ from utils import atomic_json_write
 class Snapshot:
     path: Path
     digest: str
+
+
+SnapshotVerifier = Callable[[TrialSetup, Snapshot], dict]
 
 
 def _base_snapshot(manifest: TrialManifest, path: Path, setup: TrialSetup | None) -> Snapshot:
@@ -46,31 +49,41 @@ def _verify(setup: TrialSetup, manifest: TrialManifest, snapshot: Snapshot) -> d
     return {"outcome": _verification(exit_code), "exit_code": exit_code, "elapsed_ms": round((monotonic() - start) * 1000)}
 
 
-def _collect_attempt(attempt: Attempt, source: Snapshot, parent_verdict: str | None, manifest: TrialManifest,
-                     setup: TrialSetup, scratch: Path) -> tuple[dict, Snapshot | None]:
+def _collect_attempt(attempt: Attempt, source: Snapshot, parent_result: dict | None, manifest: TrialManifest,
+                     setup: TrialSetup, scratch: Path, verifier: SnapshotVerifier | None) -> tuple[dict, Snapshot | None]:
     task = manifest.tasks[0]
-    if parent_verdict is not None:
+    if parent_result is not None:
+        feedback = f"The parent attempt's verifier outcome was {parent_result['outcome']}."
+        if parent_result.get("score") is not None:
+            feedback += f" Its measured score was {parent_result['score']} (higher is better)."
         task = replace(task, prompt=f"{task.prompt}\n\nContinue from the supplied repository files. "
-                                    f"The parent attempt's verifier outcome was {parent_verdict}.")
+                                    f"{feedback}")
     start = monotonic()
     archive = scratch / f"{attempt.id}.tar"
     metrics = {"root_harness_requests": None, "tokens": None, "turn_elapsed_ms": None}
     verification = {"outcome": "unknown", "exit_code": None, "elapsed_ms": None}
     snapshot = None
     artifact_error = None
+    turn_completed = False
     try:
         with setup.docker.workspace() as workspace:
             setup.docker.seed(workspace, source.path)
             result = _run_agent(task, setup, workspace, manifest, None, None, scratch / attempt.id)
             metrics = {key: result[key] for key in metrics}
+            turn_completed = result.get("turn_completed", False)
             snapshot = Snapshot(archive, setup.docker.snapshot(workspace, archive))
     except SnapshotUnavailable as exc:
         archive.unlink(missing_ok=True)
         artifact_error = exc.reason
     except WorkspaceUnavailable:
         artifact_error = "workspace_unavailable"
-    if snapshot is not None:
-        verification = _verify(setup, manifest, snapshot)
+    if verifier is None:
+        if snapshot is not None:
+            verification = _verify(setup, manifest, snapshot)
+    elif snapshot is not None and turn_completed:
+        verification = verifier(setup, snapshot)
+    else:
+        verification["score"] = None
     return {"attempt_id": attempt.id, "branch_id": attempt.branch_id, "parent_id": attempt.parent_id,
             "input_digest": source.digest, "output_digest": snapshot.digest if snapshot else None,
             "artifact_error": artifact_error, "verification": verification,
@@ -97,22 +110,23 @@ def _validate_live_policy(bounds: Bounds, budget: int, policy: ActionPlan) -> No
 
 
 def _collect(tree: dict, manifest: TrialManifest, setup: TrialSetup, base: Snapshot,
-             scratch: Path, output: Path, frontier: Frontier, policy: ActionPlan | SearchPolicy | None) -> None:
-    parents: dict[str, tuple[Snapshot, str]] = {}
+             scratch: Path, output: Path, frontier: Frontier, policy: ActionPlan | SearchPolicy | None,
+             verifier: SnapshotVerifier | None) -> None:
+    parents: dict[str, tuple[Snapshot, dict]] = {}
     outcomes: dict[str, str] = {}
     for ids in _serial_groups(frontier, policy, outcomes):
         attempts = frontier.select(ids)
         attempt, = attempts
         tree["decisions"].append({"available": frontier.actions(), "selected": attempt.action()})
-        source, verdict = parents.pop(attempt.parent_id) if attempt.parent_id is not None else (base, None)
-        record, snapshot = _collect_attempt(attempt, source, verdict, manifest, setup, scratch)
+        source, parent = parents.pop(attempt.parent_id) if attempt.parent_id is not None else (base, None)
+        record, snapshot = _collect_attempt(attempt, source, parent, manifest, setup, scratch, verifier)
         tree["attempts"].append(record)
         outcomes[attempt.id] = record["verification"]["outcome"]
         if attempt.parent_id is not None:
             source.path.unlink()
         if snapshot is not None:
             if attempt.depth < frontier.max_refinements:
-                parents[attempt.id] = (snapshot, outcomes[attempt.id])
+                parents[attempt.id] = (snapshot, record["verification"])
             else:
                 snapshot.path.unlink()
         frontier.complete(attempts, {attempt.id} if snapshot is not None else set())
@@ -122,7 +136,7 @@ def _collect(tree: dict, manifest: TrialManifest, setup: TrialSetup, base: Snaps
 
 def collect_tree(manifest: TrialManifest, output: Path, *, branches: int = 2, refinements: int = 1,
                  policy: ActionPlan | SearchPolicy | None = None, budget: int | None = None,
-                 setup: TrialSetup | None = None) -> dict:
+                 setup: TrialSetup | None = None, verifier: SnapshotVerifier | None = None) -> dict:
     if len(manifest.tasks) != 1:
         raise ValueError("Repository discovery collection requires exactly one task.")
     bounds = Bounds(branches, refinements)
@@ -145,7 +159,7 @@ def collect_tree(manifest: TrialManifest, output: Path, *, branches: int = 2, re
                 "attempts": [], "decisions": []}
         atomic_json_write(output, tree, mode=0o600)
         try:
-            _collect(tree, manifest, setup, base, scratch, output, frontier, policy)
+            _collect(tree, manifest, setup, base, scratch, output, frontier, policy, verifier)
         except KeyboardInterrupt:
             tree["status"] = "interrupted"
             atomic_json_write(output, tree, mode=0o600)

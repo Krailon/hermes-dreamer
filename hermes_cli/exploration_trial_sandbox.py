@@ -124,12 +124,13 @@ class TrialDocker:
             return None
         return int(fields[2])
 
-    def run(self, workspace: str, command: str, *, timeout: int, source: BinaryIO | None = None) -> CommandResult:
+    def run(self, workspace: str, command: str, *, timeout: int, source: BinaryIO | None = None,
+            output_limit: int = 16_000) -> CommandResult:
         try:
             with self._container(workspace, command) as name:
                 if name is None:
                     return CommandResult(None)
-                output = self._start(name, source, self._timeout(timeout))
+                output = self._start(name, source, self._timeout(timeout), output_limit)
                 return CommandResult(self._exit_code(name), output)
         except subprocess.TimeoutExpired:
             return CommandResult(None)
@@ -178,8 +179,8 @@ class TrialDocker:
                 raise SnapshotUnavailable("Workspace snapshot export failed.")
         return digest.hexdigest()
 
-    def _start(self, name: str, source: BinaryIO | None, timeout: int) -> str:
-        capture = _BoundedOutputCollector(16_000)
+    def _start(self, name: str, source: BinaryIO | None, timeout: int, output_limit: int) -> str:
+        capture = _BoundedOutputCollector(output_limit)
         args = [self.executable, "start", "--attach"]
         if source is not None:
             args.append("--interactive")
