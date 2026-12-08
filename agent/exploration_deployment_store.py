@@ -18,7 +18,7 @@ def canonical_json(value) -> str:
 
 
 def _initial_state() -> dict:
-    return {"epoch": 0, "active": None, "activations": {}, "stages": {}, "monitor": {}, "used_tasks": [],
+    return {"epoch": 0, "active": None, "activations": {}, "stages": {}, "cycles": {}, "monitor": {}, "used_tasks": [],
             "task_key": os.urandom(32).hex()}
 
 
@@ -84,7 +84,7 @@ class Registry:
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(fd, "r+b") as handle:
             if not lock_fd(handle.fileno(), wait=False):
-                raise ValueError("A deployment canary or monitor is already running in this profile.")
+                raise ValueError("A deployment cycle, canary, or monitor is already running in this profile.")
             yield
 
 

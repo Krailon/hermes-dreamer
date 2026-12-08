@@ -43,7 +43,8 @@ def build_exploration_parser(subparsers) -> None:
                     "canary": "Measure a staged policy on fresh paired repository tasks",
                     "promote": "Activate a policy with a passing canary", "status": "Show deployment state and audit history",
                     "disable": "Return to configured retries", "rollback": "Restore the preceding policy",
-                    "monitor": "Compare the active policy with its predecessor on fresh tasks"}
+                    "monitor": "Compare the active policy with its predecessor on fresh tasks",
+                    "cycle": "Learn, stage and verify a retry policy with optional automatic promotion"}
     for name, description in descriptions.items():
         command = rollout.add_parser(name, help=description)
         if name == "stage":
@@ -52,6 +53,13 @@ def build_exploration_parser(subparsers) -> None:
             command.add_argument("--candidate", required=True, help="Staged candidate ID")
         if name in {"canary", "monitor"}:
             command.add_argument("--tasks", required=True, type=Path, help="Paired-trial task manifest JSON")
+        if name == "cycle":
+            command.add_argument("--id", required=True, help="Stable ID for resuming this cycle")
+            command.add_argument("--train", required=True, type=Path, help="Training run IDs as a JSON array")
+            command.add_argument("--holdout", required=True, type=Path, help="Holdout run IDs as a JSON array")
+            command.add_argument("--canary-tasks", required=True, type=Path, help="Canary task manifest JSON")
+            command.add_argument("--confirmation-tasks", type=Path, help="Independent confirmation task manifest JSON")
+            command.add_argument("--auto-promote", action="store_true", help="Authorize one automatic activation on this invocation")
         command.set_defaults(func=_deploy)
 
 
@@ -133,9 +141,10 @@ def _deploy(args) -> None:
         "disable": rollout.disable,
         "rollback": rollout.rollback,
         "monitor": lambda registry: rollout.monitor(registry, read_manifest(args.tasks)),
+        "cycle": lambda registry: _cycle(registry, args),
     }
     try:
-        with open_registry(home, create=command in {"stage", "disable"}) as registry:
+        with open_registry(home, create=command in {"stage", "disable", "cycle"}) as registry:
             if registry is None and command != "status":
                 raise ValueError("No retry policy has been staged in this profile.")
             with redirect_stdout(sys.stderr):
@@ -146,6 +155,16 @@ def _deploy(args) -> None:
     except (OSError, RuntimeError, sqlite3.Error, ValueError, subprocess.SubprocessError) as exc:
         print(f"Exploration deployment failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
+
+
+def _cycle(registry, args) -> dict:
+    from hermes_cli.exploration_analysis import read_run_ids
+    from hermes_cli.exploration_cycle import cycle
+    from hermes_cli.exploration_trial import read_manifest
+
+    return cycle(registry, args.id, read_run_ids(args.train), read_run_ids(args.holdout), read_manifest(args.canary_tasks),
+                 auto_promote=args.auto_promote,
+                 confirmation=read_manifest(args.confirmation_tasks) if args.confirmation_tasks else None)
 
 
 @dataclass(frozen=True)
