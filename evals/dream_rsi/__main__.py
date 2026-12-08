@@ -5,6 +5,7 @@ from functools import partial
 import json
 from pathlib import Path
 import sqlite3
+from subprocess import SubprocessError
 import sys
 
 from agent.exploration_benchmark import ATTEMPT_BUDGETS, BenchmarkRun
@@ -117,6 +118,9 @@ def main(argv: list[str] | None = None) -> int:
     live.add_argument("--budget", type=int, choices=ATTEMPT_BUDGETS)
     live.set_defaults(handler=_run_command)
     _deployment_commands(commands, routes)
+    from .upstream import add_command
+
+    add_command(commands)
     args = parser.parse_args(argv)
     if args.command == "collect" and args.tasks < 1:
         collect.error("--tasks must be positive")
@@ -126,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         live.error("--holdout is required with --policy and unavailable with --workspace")
     try:
         return args.handler(args)
-    except (OSError, ValueError, RecursionError, sqlite3.Error, BenchmarkSetupError) as exc:
+    except (OSError, ValueError, RecursionError, sqlite3.Error, SubprocessError, BenchmarkSetupError) as exc:
         print(f"Dream-RSI {args.command} failed ({exc}).", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

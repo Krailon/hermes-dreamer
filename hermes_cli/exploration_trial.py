@@ -61,6 +61,7 @@ class TrialSetup:
     parent: object | None = None
     retry_policy: RetryPolicy | None = None
     retry_policy_id: str | None = None
+    max_output_tokens: int | None = None
 
     def timeout(self, seconds: int) -> float:
         remaining = min(seconds, self.remaining()) if self.remaining is not None else seconds
@@ -200,6 +201,7 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
                 api_key=route.get("api_key"), model=manifest.model, platform="cli", cwd=str(home),
                 enabled_toolsets=toolsets, quiet_mode=True, skip_context_files=True, skip_memory=True,
                 skip_background_review=True, fallback_model={}, max_iterations=manifest.budgets["max_iterations"],
+                max_tokens=setup.max_output_tokens,
                 run_budget_seconds=setup.timeout(manifest.budgets["turn_seconds"]),
             )) as agent, trial_turn(agent, policy or setup.retry_policy, comparator,
                                     route=setup.identity if setup.deployment else None) as observations, (
@@ -225,6 +227,8 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
         raise KeyboardInterrupt
     metrics = {"root_harness_requests": observations.requests, "interventions": observations.interventions,
                "tokens": result.get("total_tokens"), "turn_elapsed_ms": elapsed}
+    if setup.max_output_tokens is not None:
+        metrics["turn_completed"] = result.get("completed") is True and not result.get("failed")
     if child_metrics is not None:
         metrics.update(child_requests=child_metrics.child_requests, children=child_metrics.used, refusals=child_metrics.refusals)
     return metrics

@@ -9,7 +9,7 @@ from hermes_cli.exploration_frontier import Bounds
 from hermes_cli.exploration_search_policy import SearchPolicy, fingerprint
 from hermes_cli.exploration_tree import collect_tree
 from hermes_cli.exploration_tree_learning import MAX_TREES, Cohort, learn_tree
-from hermes_cli.exploration_tree_replay import RecordedTree, replay_tree
+from hermes_cli.exploration_tree_replay import RecordedTree, replay_live_path, replay_tree
 from hermes_cli.exploration_tree_score import compare
 from hermes_cli.exploration_trial import Task, TrialManifest, TrialSetup, prepare_trial, read_manifest
 from utils import atomic_json_write
@@ -116,15 +116,6 @@ class Experiment:
         return Cohort.load(manifest)
 
 
-def _live_result(raw: dict, policy: SearchPolicy, budget: int) -> dict:
-    tree = RecordedTree.from_dict(raw)
-    result = replay_tree(tree, policy, budget=budget)
-    if (tree.status != "completed" or tree.attempt_limit != budget or result["decisions"] != tree.decisions
-            or result["coverage"]["replayed_attempts"] != len(tree.attempts)):
-        result.update(status="unsupported", outcome="unknown", failure={"code": "live_path_mismatch"})
-    return result
-
-
 def _compare_live(experiment: Experiment, manifest: TrialManifest, label: str,
                   incumbent: SearchPolicy, candidate: SearchPolicy) -> tuple[dict, list[Path]]:
     policies = {"incumbent": incumbent, "candidate": candidate}
@@ -140,7 +131,7 @@ def _compare_live(experiment: Experiment, manifest: TrialManifest, label: str,
                 path = Path(f"{label}-{budget}-{index + 1}-{arm}.json")
                 raw = experiment.collect(manifest, task, path, budget, policies[arm])
                 base_digests.add(raw["base_digest"])
-                result = _live_result(raw, policies[arm], budget)
+                result = replay_live_path(raw, policies[arm], budget)
                 scored[arm][budget].append(result)
                 pair["trees"][arm] = path.as_posix()
                 if budget == experiment.campaign.bounds.max_attempts:
