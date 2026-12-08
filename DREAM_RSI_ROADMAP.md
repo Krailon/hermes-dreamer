@@ -88,7 +88,7 @@ flowchart TD
 
 ## 5. Suggested implementation sequence
 
-Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–7 add verified repository tree collection and replay. Phase 8 is next, with research-parity evaluation in Phase 9. Phase 10 brings validated search actions into ordinary sessions.
+Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–8 add verified repository tree collection, replay, and offline search-policy learning. Phase 9 is next and tests research parity on fresh repository tasks. Phase 10 brings validated search actions into ordinary sessions.
 
 ### Phase 0 — Audit and establish a baseline
 
@@ -476,9 +476,61 @@ blocked during replay.
 
 ### Phase 8 — Optimize policies across repository discovery trees
 
-- [ ] Use a modular offline loop to propose, score, and refine constrained search policies across accumulated repository trees and multiple compute budgets. Keep the task verifier, tool permissions, and promotion rules under harness control.
-- [ ] Compare candidates with a fixed incumbent using disjoint training and holdout cohorts. Report verified success, measured compute, and replay coverage at each budget used for comparison.
-- [ ] Demonstrate a candidate that changes a supported search decision and meets predefined holdout selection criteria. Keep the incumbent when the evidence falls short.
+- [x] Use a modular offline loop to propose, score, and refine constrained search policies across accumulated repository trees and multiple compute budgets. Keep the task verifier, tool permissions, and promotion rules under harness control.
+- [x] Compare candidates with a fixed incumbent using disjoint training and holdout cohorts. Report verified success, measured compute, and replay coverage at each budget used for comparison.
+- [x] Demonstrate a candidate that changes a supported search decision and meets predefined holdout selection criteria. Keep the incumbent when the evidence falls short.
+
+```bash
+hermes exploration learn-tree --train train.json --holdout holdout.json --budget 1 --budget 2 --budget 4 --output learning.json
+hermes exploration replay-tree --tree holdout/tree.json --policy learning.json --budget 4
+```
+
+Each cohort manifest is a JSON array with 1–64 discovery tree paths. Relative paths resolve from
+the manifest directory. All run IDs must be unique, and task IDs must be disjoint across cohorts.
+Independent runs of the same task can appear within one cohort. Use at least two distinct budgets
+that fit every tree. The default budgets are 1 and the smallest tree maximum.
+
+The default incumbent takes the first eligible attempt in collection order on every decision.
+Use `--incumbent` to supply a search policy or reuse the selected policy from an earlier learning
+report. Both commands accept standalone search policies such as this stop-and-refine policy.
+
+```json
+{
+  "kind": "repository-search-policy",
+  "version": 1,
+  "rules": [
+    {"action": "stop", "has_pass": true},
+    {"action": "refine", "parent_outcome": "fail"}
+  ]
+}
+```
+
+A policy may have up to 12 ordered rules. The first matching rule with an eligible action wins.
+Each rule may use `has_pass` and `remaining_at_most` (1–12). A `refine` rule may require a
+recorded `parent_outcome` of `pass`, `fail`, or `unknown`. A `start` or `refine` rule may set
+`order` to `lowest_branch` (default) or `highest_branch`. The fallback takes the first available
+attempt. Decisions only see outcomes after the policy replays their attempts.
+
+`hermes_cli/exploration_tree_learning.py` uses the configured `auxiliary.dream_rsi` route for up
+to two proposal rounds with up to three policies each. The first round sees anonymized metadata
+for up to 16 training trees. The second round also sees aggregate first-round training scores.
+Every candidate is scored on all training trees at every budget. The private JSON report records
+cohort and policy fingerprints and includes per-budget and per-run coverage, verdicts, known
+requests, tokens and elapsed time, and counts of missing measurements.
+
+Both policies need full replay support and complete request measurements. A candidate must
+preserve every incumbent pass and keep each scored outcome known. It must change at least one
+supported decision and save root harness requests in aggregate across the cohort and budgets.
+Training ties on request savings are broken by verified wins, then proposal order. Only the
+training winner is evaluated on holdout. Hermes selects the incumbent if that nomination fails
+the holdout gate. Selection is offline. Live redeployment is part of Phase 9.
+
+`tests/hermes_cli/test_exploration_tree_learning.py` exercises the learner and its selection gates.
+The Docker fixture in `tests/hermes_cli/test_exploration_repository_tree.py` collects separate
+training and holdout tasks and verifies their attempts in real containers. With scripted model
+responses, the selected policy prioritized refinement after a failed start. On the holdout
+tree at budgets 1, 2, and 4 it cut measured requests from 14 to 10 with full replay coverage,
+preserved the incumbent pass at budget 4, and gained a verified pass at budget 2.
 
 ### Phase 9 — Demonstrate research parity on repository tasks
 

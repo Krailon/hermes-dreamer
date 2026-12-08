@@ -1,9 +1,11 @@
 """Evaluate a search plan using only the observations in a repository discovery tree."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 import re
 
 from hermes_cli.exploration_frontier import STOP, ActionPlan, Attempt, Bounds, Frontier, SelectionError
+from hermes_cli.exploration_search_policy import SearchPolicy
 
 
 _DIGEST = re.compile(r"[a-f0-9]{64}")
@@ -176,12 +178,25 @@ def _report(tree: RecordedTree, budget: int, decisions: list[dict], observed: li
             "verifier_outcomes": counts, "costs": costs, "failure": failure}
 
 
-def replay_tree(tree: RecordedTree, plan: ActionPlan | None = None, *, budget: int | None = None) -> dict:
+def _policy_groups(policy: SearchPolicy, frontier: Frontier, observed: list[dict]) -> Iterator[tuple[str, ...]]:
+    while True:
+        outcomes = {record["attempt_id"]: record["verification"]["outcome"] for record in observed}
+        attempt = policy.select(frontier, outcomes)
+        if attempt is None:
+            yield ()
+            return
+        yield (attempt.id,)
+
+
+def replay_tree(tree: RecordedTree, plan: ActionPlan | SearchPolicy | None = None, *, budget: int | None = None) -> dict:
     frontier = Frontier(tree.bounds, budget)
     limit = frontier.remaining
-    groups = _recorded_groups(tree) if plan is None else (*plan.groups, ())
     decisions = []
     observed = []
+    if isinstance(plan, SearchPolicy):
+        groups = _policy_groups(plan, frontier, observed)
+    else:
+        groups = _recorded_groups(tree) if plan is None else (*plan.groups, ())
     requested = 0
     status = "incomplete"
     failure = {"code": "recording_incomplete"}

@@ -14,6 +14,7 @@ from hermes_cli.exploration_trial_sandbox import CommandResult, SnapshotUnavaila
 from hermes_constants import get_hermes_home
 from tests.agent.test_run_agent import _mock_response, _mock_tool_call
 from tests.hermes_cli.test_exploration_runtime_learning import _command, _fixture_commit, _json
+from tests.hermes_cli.test_exploration_tree_learning import _STOP_PASS, _policy, _script
 
 
 _IMAGE = os.getenv("HERMES_TEST_DOCKER_IMAGE")
@@ -269,3 +270,61 @@ def test_collect_tree_verifies_isolated_repository_branches_in_docker(tmp_path, 
     alternative = json.loads(capsys.readouterr().out)
     assert alternative["attempt_ids"] == reordered and alternative["outcome"] == "pass"
     assert alternative["costs"]["root_harness_requests"] == {"known_sum": 6, "missing_attempts": 0}
+
+
+@pytest.mark.skipif(not _IMAGE, reason="requires a real Docker daemon and local image")
+def test_learn_tree_improves_search_on_separate_docker_verified_tasks(tmp_path, monkeypatch):
+    (get_hermes_home() / "config.yaml").write_text("model: {streaming: false}\n", encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **_kwargs: {
+        "provider": "custom", "base_url": "http://127.0.0.1:9/v1", "api_mode": "chat_completions",
+        "api_key": "fixture-key",
+    })
+    counts = Counter()
+    commands = iter(
+        f"printf '%s\\n' '{answer}' > answer.txt"
+        for target in ("training-answer", "evaluation-answer")
+        for answer in ("wrong", "wrong", target, "wrong")
+    )
+
+    def scripted(agent, _request):
+        counts[agent.session_id] += 1
+        if counts[agent.session_id] == 1:
+            return _mock_response(finish_reason="tool_calls", tool_calls=[
+                _mock_tool_call("exploration_terminal", json.dumps({"command": next(commands)})),
+            ])
+        return _mock_response(content="Fixture attempt finished.")
+
+    monkeypatch.setattr("run_agent.AIAgent._interruptible_api_call", scripted)
+    manifests = []
+    for cohort, target in (("train", "training-answer"), ("holdout", "evaluation-answer")):
+        folder = tmp_path / cohort
+        folder.mkdir()
+        tasks, _ = _manifest(folder, _IMAGE)
+        manifest = json.loads(tasks.read_text(encoding="utf-8"))
+        manifest["tasks"][0].update(id=f"docker-{cohort}", prompt=f"Write {target} to answer.txt.",
+                                     verifier=f'test "$(cat answer.txt)" = {target}')
+        _json(tasks, manifest)
+        _command("collect-tree", "--tasks", tasks, "--output", folder / "tree.json")
+        manifests.append(_json(folder / "manifest.json", ["tree.json"]))
+    assert list(counts.values()) == [2] * 8
+
+    def forbid_execution(*_args, **_kwargs):
+        pytest.fail("Offline learning attempted to rerun a recorded attempt or its verifier.")
+
+    monkeypatch.setattr(TrialDocker, "_control", forbid_execution)
+    monkeypatch.setattr("run_agent.AIAgent._interruptible_api_call", forbid_execution)
+    candidate = _policy(_STOP_PASS, {"action": "refine", "parent_outcome": "fail"})
+    calls = _script(monkeypatch, [_policy(_STOP_PASS)], [candidate])
+    output = tmp_path / "learning.json"
+    _command("learn-tree", "--train", manifests[0], "--holdout", manifests[1], "--output", output,
+             "--budget", 1, "--budget", 2, "--budget", 4)
+
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert len(calls) == 2
+    assert report["selected_policy"] == candidate and report["selection_reason"] == "holdout_improvement"
+    evidence = report["holdout"]
+    assert evidence["paired"] == {"supported_pairs": 3, "changed_decisions": 2, "verified_wins": 1,
+                                  "verified_losses": 0, "newly_unknown": 0, "requests_saved": 4}
+    rows = evidence["budgets"]
+    assert [row["candidate"]["outcomes"]["pass"] for row in rows] == [0, 1, 1]
+    assert all(row["candidate"]["coverage"]["fraction"] == 1 for row in rows)

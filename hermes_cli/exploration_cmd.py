@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 def build_exploration_parser(subparsers) -> None:
-    parser = subparsers.add_parser("exploration", help="Inspect captures and evaluate runtime retry policies")
+    parser = subparsers.add_parser("exploration", help="Inspect captures and evaluate retry and repository search policies")
     commands = parser.add_subparsers(dest="exploration_command", required=True)
     commands.add_parser("list", help="List captures in the active profile").set_defaults(func=_list)
     show = commands.add_parser("show", help="Show decisions and verification evidence for one capture")
@@ -46,9 +46,16 @@ def build_exploration_parser(subparsers) -> None:
     tree.set_defaults(func=_collect_tree)
     tree_replay = commands.add_parser("replay-tree", help="Replay recorded repository search without running attempts")
     tree_replay.add_argument("--tree", required=True, type=Path, help="Repository discovery tree JSON")
-    tree_replay.add_argument("--policy", type=Path, help="Explicit action plan JSON (default: recorded path)")
+    tree_replay.add_argument("--policy", type=Path, help="Action plan, search policy, or tree learning report (default: recorded path)")
     tree_replay.add_argument("--budget", type=int, help="Maximum attempts in replay (default: tree budget)")
     tree_replay.set_defaults(func=_replay_tree)
+    tree_learning = commands.add_parser("learn-tree", help="Learn a repository search policy from recorded trees")
+    tree_learning.add_argument("--train", required=True, type=Path, help="Training manifest listing discovery tree JSON paths")
+    tree_learning.add_argument("--holdout", required=True, type=Path, help="Holdout manifest listing discovery tree JSON paths")
+    tree_learning.add_argument("--output", required=True, type=Path, help="Write the private tree learning report here")
+    tree_learning.add_argument("--budget", action="append", type=int, help="Attempt budget (repeat for at least two budgets)")
+    tree_learning.add_argument("--incumbent", type=Path, help="Search policy or learning report to use as baseline (default: FIFO)")
+    tree_learning.set_defaults(func=_learn_tree)
     deploy = commands.add_parser("deploy", help="Stage, activate, and monitor a profile retry policy")
     rollout = deploy.add_subparsers(dest="deployment_command", required=True)
     descriptions = {"stage": "Recheck a learning report against this profile's captures",
@@ -155,14 +162,44 @@ def _collect_tree(args) -> None:
 def _replay_tree(args) -> None:
     from hermes_cli.exploration_analysis import read_json
     from hermes_cli.exploration_frontier import ActionPlan
+    from hermes_cli.exploration_search_policy import POLICY_KIND, REPORT_KIND, SearchPolicy
     from hermes_cli.exploration_tree_replay import RecordedTree, replay_tree
 
     try:
         tree = RecordedTree.from_dict(read_json(args.tree))
-        policy = ActionPlan.from_dict(read_json(args.policy)) if args.policy is not None else None
+        policy = None
+        if args.policy is not None:
+            value = read_json(args.policy)
+            if isinstance(value, dict) and value.get("kind") in (POLICY_KIND, REPORT_KIND):
+                policy = SearchPolicy.from_artifact(value)
+            else:
+                policy = ActionPlan.from_dict(value)
         print(json.dumps(replay_tree(tree, policy, budget=args.budget), indent=2))
     except (OSError, ValueError) as exc:
         print(f"Repository tree replay failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def _learn_tree(args) -> None:
+    from hermes_cli.exploration_analysis import read_json
+    from hermes_cli.exploration_search_policy import SearchPolicy
+    from hermes_cli.exploration_tree_learning import Cohort, learn_tree
+    from utils import atomic_json_write
+
+    try:
+        train, holdout = Cohort.load(args.train), Cohort.load(args.holdout)
+        inputs = (args.train, args.holdout, *train.paths, *holdout.paths)
+        if args.incumbent is not None:
+            inputs += (args.incumbent,)
+        _distinct_output(args.output, *inputs)
+        incumbent = SearchPolicy.from_artifact(read_json(args.incumbent)) if args.incumbent is not None else SearchPolicy()
+        with redirect_stdout(sys.stderr):
+            report = learn_tree(train, holdout, incumbent, args.budget)
+        atomic_json_write(args.output, report, mode=0o600)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, ValueError) as exc:
+        print(f"Repository tree learning failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
 
 
