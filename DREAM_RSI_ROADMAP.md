@@ -35,7 +35,7 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Policy sandbox and validation | Partial | The benchmark validates JSON rules and enforces its attempt budget in tool-free sessions. Runtime trials validate a bounded retry policy and confine repository tools and verification to disposable Docker workspaces. |
 | Shadow deployment and canary testing | Partial | The benchmark runs offline shadow and a resumable synthetic canary. Runtime paired trials compare an incumbent and candidate on operator-supplied repository tasks. |
 | Policy promotion and rollback | Implemented — benchmark and runtime retry scope | The benchmark and profile-local retry registries require explicit promotion. Both support manual rollback and rollback on a verified paired monitoring regression. |
-| Automated recursive improvement cycle | Partial | The benchmark checkpoints collection through canary, then pauses for explicit promotion. The next cycle learns against the active policy. |
+| Automated recursive improvement cycle | Implemented — bounded runtime retry scope | The benchmark cycle pauses for manual promotion. The ordinary-session cycle can promote a one-attempt reduction with invocation-scoped authorization and two passing paired cohorts. |
 
 Existing explicit verifier scores and replay coverage reporting should be preserved and extended. Unverified outcomes must not silently become successes or failures.
 
@@ -267,10 +267,10 @@ See the runtime retry deployment workflow below for ordinary sessions.
 ### Phase 5 — Close the improvement loop
 
 - [x] Connect benchmark collection, candidate generation, replay, shadow, canary, and manual promotion into a repeatable workflow.
-- [x] Require human approval for promotion.
+- [x] Require operator authorization through manual promotion or explicit opt-in on an ordinary-session cycle invocation.
 - [x] Demonstrate two scripted benchmark cycles with independent arithmetic verification and measured attempt savings.
 - [x] Use verified Hermes captures to nominate bounded retry policies and compare them in operator-requested paired trials.
-- [ ] Introduce narrowly bounded automated promotion only after the earlier phases are reliable.
+- [x] Support narrowly bounded automatic promotion for ordinary-session retry policies after holdout replay and two fresh paired cohorts.
 
 #### Repeatable benchmark improvement milestone
 
@@ -381,6 +381,35 @@ outcomes as inconclusive and restores the predecessor when the predecessor passe
 active policy fails. `hermes exploration deploy rollback` restores the predecessor manually.
 `hermes exploration deploy disable` returns the profile to configured retries. A running turn
 keeps its policy snapshot and the next admitted turn reads the new deployment state.
+
+#### Ordinary session improvement cycle
+
+Use the profile's capture IDs and the task manifest format above. Assign a stable `--id` to
+each cycle. The cycle learns, stages, and runs its paired canary. A cycle started without
+`--auto-promote` stops at `awaiting_promotion` after a passing canary. Use `deploy promote` with
+the reported candidate ID to activate it manually.
+
+```bash
+hermes exploration deploy cycle --id retry-01 --train train.json --holdout holdout.json \
+  --canary-tasks canary.json
+
+hermes exploration deploy cycle --id retry-01 --train train.json --holdout holdout.json \
+  --canary-tasks canary.json --confirmation-tasks confirmation.json --auto-promote
+```
+
+Automatic promotion is authorized only for the invocation carrying `--auto-promote`. It must
+lower the incumbent's effective retry ceiling by exactly one attempt. At least one holdout run
+must have a verified pass, and all verified holdout passes must have complete retry replay with
+the same decision path under the candidate. Both paired cohorts must use fresh, disjoint tasks
+and the same route, pinned image, and budgets. Each cohort must verify every pair, preserve every
+incumbent pass, observe a changed retry decision, and save total harness requests.
+
+Resume using the original capture cohorts and pinned trial manifests. The cycle reuses completed
+pairs and a changed incumbent invalidates unfinished work. A verified lost pass rejects the
+staged candidate for either promotion path. Other automatic gate failures after a passing canary
+leave the stage available for manual review. `deploy status` shows the cycle, evidence, and audit
+history. Operator-run monitoring, `rollback`, and `disable` apply to an automatically promoted
+policy in the same way as a manually promoted policy.
 
 ## 6. Guidance for Codex
 

@@ -40,9 +40,9 @@ def deployment_fixture(tmp_path, monkeypatch):
         per_session[agent.session_id] += 1
         calls[prompt] += 1
         count = per_session[agent.session_id]
-        if prompt == "holdout" or (prompt.startswith("regression") and count == 4):
+        if prompt == "holdout" or (prompt.startswith("regression") and count == 4) or (prompt == "flat" and count == 2):
             return _mock_response(content="Done")
-        if (prompt.startswith("save") and count == 1) or (prompt.startswith("regression") and count == 3):
+        if ((prompt.startswith("save") or prompt == "flat") and count == 1) or (prompt.startswith("regression") and count == 3):
             return _mock_response(finish_reason="tool_calls", tool_calls=[
                 _mock_tool_call("exploration_terminal", json.dumps({"command": "touch done"})),
             ])
@@ -74,8 +74,8 @@ def deployment_fixture(tmp_path, monkeypatch):
     _command("learn", "--train", train, "--holdout", holdout, "--output", report)
     commit = _fixture_commit(tmp_path / "repo")
 
-    def manifest(*prompts, verifier="test -f done"):
-        return _json(tmp_path / "tasks.json", {"version": 1, "provider": "custom", "model": "scripted-model",
+    def manifest(*prompts, verifier="test -f done", filename="tasks.json"):
+        return _json(tmp_path / filename, {"version": 1, "provider": "custom", "model": "scripted-model",
                      "image": "sha256:" + "a" * 64, "tasks": [
                          {"id": name, "prompt": name, "repository": "repo", "commit": commit, "verifier": verifier}
                          for name in prompts
