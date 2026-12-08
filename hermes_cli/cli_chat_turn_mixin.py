@@ -192,6 +192,18 @@ class CLIChatTurnMixin:
             self._program_status_last = key
             self._report_program_status(key[0], kind=key[1], message=key[2])
 
+    def _handle_explore_task_command(self, cmd_original: str) -> None:
+        from cli import _cprint
+        from hermes_cli.exploration_task_turn import TaskRequest, available
+
+        parts = cmd_original.split(maxsplit=1)
+        try:
+            if not available():
+                raise ValueError("Enable verified repository tasks and configure a task manifest in this profile.")
+            self._pending_agent_seed = TaskRequest(parts[1] if len(parts) == 2 else "")
+        except ValueError as exc:
+            _cprint(str(exc))
+
     def _sync_fallback_chain_with_config(self, agent) -> None:
         """Adopt ``fallback_providers`` edits made while this chat is open (#95066) — the same
         per-turn, fail-closed contract as the Desktop/TUI and messaging gateways: a torn config.yaml
@@ -221,6 +233,8 @@ class CLIChatTurnMixin:
         """
         from cli import ChatConsole, _ChatTurn, _DIM, _RST, _accent_hex, _cprint, set_secret_capture_callback
         from agent.completion_notices.rendering import TimelineNotification
+        from hermes_cli.exploration_task_turn import TaskRequest
+        verified_task = message.task_id if isinstance(message, TaskRequest) else None
         # Single-query and direct chat callers do not go through run().
         set_secret_capture_callback(self._secret_capture_callback)
         # Reset per turn; only a real interrupt flips it, so early returns leave it False.
@@ -278,7 +292,7 @@ class CLIChatTurnMixin:
 
         from agent.notification_presentation import notification_config_snapshot, notification_policy_snapshot
         with notification_policy_snapshot(agent, "cli", notification_config_snapshot()):
-            turn = _ChatTurn()
+            turn = _ChatTurn(verified_task=verified_task)
             from gateway.warning_notifications import diagnostic_turn_muted
             turn.mute_notification_reply = diagnostic_turn_muted(
                 agent._pending_cli_user_message.get("display_metadata"), "cli", agent._notification_config)
@@ -514,6 +528,14 @@ class CLIChatTurnMixin:
         _author = getattr(self, "_single_query_turn_author", None)
         _author_kwargs = ({"turn_author": _author}
                           if _author is not None and _accepts_keyword(self.agent.run_conversation, "turn_author") else {})
+        from hermes_cli.gateway_agent import GatewayAgent
+        from agent.completion_notices.rendering import TimelineNotification
+        if (isinstance(self.agent, GatewayAgent) and getattr(self, "_interactive_turn", False)
+                and not isinstance(message, TimelineNotification)):
+            from agent.exploration_interactive import settings
+
+            if turn.verified_task or settings("delegation").get("enabled") is True:
+                _author_kwargs.update(exploration_cli=True, verified_task=turn.verified_task)
         try:
             from agent.notification_presentation import notification_turn
             muted = getattr(turn, "mute_notification_reply", False)

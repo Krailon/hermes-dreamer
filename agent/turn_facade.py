@@ -70,6 +70,7 @@ class TurnFacadeMixin:
         from agent.auxiliary_client import scoped_runtime_main
         from agent.conversation_loop import run_conversation
         from agent.exploration_capture import exploration_turn, finish_turn
+        from agent.exploration_interactive import delegation_turn
         from agent.exploration_retry_policy import deployment_turn
         from agent.message_metadata import data_use_requirement
         from agent.portal_tags import (
@@ -176,6 +177,7 @@ class TurnFacadeMixin:
                   bind_session_data_use(data_use_requirement(conversation_history)),
                   bind_terminal_task(effective_task_id),
                   deployment_turn(self),
+                  delegation_turn(self),
                   exploration_turn(self, relay_turn_cwd or relay_session_cwd) as exploration):
                 try:
                     if lease is not None:

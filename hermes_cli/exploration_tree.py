@@ -23,8 +23,8 @@ class Snapshot:
     digest: str
 
 
-def _base_snapshot(manifest: TrialManifest, path: Path) -> Snapshot:
-    _snapshot(manifest.tasks[0], path)
+def _base_snapshot(manifest: TrialManifest, path: Path, setup: TrialSetup | None) -> Snapshot:
+    _snapshot(manifest.tasks[0], path, timeout=setup.timeout if setup and setup.remaining is not None else None)
     if path.stat().st_size > MAX_SNAPSHOT_BYTES:
         raise ValueError("Pinned Git snapshot exceeds the 64 MiB limit.")
     with path.open("rb") as stream:
@@ -33,10 +33,13 @@ def _base_snapshot(manifest: TrialManifest, path: Path) -> Snapshot:
 
 def _verify(setup: TrialSetup, manifest: TrialManifest, snapshot: Snapshot) -> dict:
     start = monotonic()
+    verifier = manifest.tasks[0].verifier
+    if setup.command_guard is not None and not setup.command_guard(verifier):
+        return {"outcome": "unknown", "exit_code": None, "elapsed_ms": 0}
     try:
         with setup.docker.workspace() as workspace:
             setup.docker.seed(workspace, snapshot.path)
-            result = setup.docker.run(workspace, manifest.tasks[0].verifier, timeout=manifest.budgets["verify_seconds"])
+            result = setup.docker.run(workspace, verifier, timeout=setup.timeout(manifest.budgets["verify_seconds"]))
             exit_code = result.exit_code
     except (SnapshotUnavailable, WorkspaceUnavailable):
         exit_code = None
@@ -130,7 +133,7 @@ def collect_tree(manifest: TrialManifest, output: Path, *, branches: int = 2, re
     task = manifest.tasks[0]
     with TemporaryDirectory(prefix="hermes-discovery-") as directory:
         scratch = Path(directory)
-        base = _base_snapshot(manifest, scratch / "base.tar")
+        base = _base_snapshot(manifest, scratch / "base.tar", setup)
         setup = setup or prepare_trial(manifest)
         tree = {"version": 1, "kind": "repository-discovery-tree", "run_id": uuid4().hex, "status": "running",
                 "task_id": task.id, "commit": task.commit, "base_digest": base.digest, "image": setup.docker.image,

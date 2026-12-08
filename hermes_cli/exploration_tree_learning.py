@@ -54,8 +54,8 @@ class Cohort:
 def _budgets(trees: tuple[RecordedTree, ...], requested: list[int] | None) -> tuple[int, ...]:
     maximum = min(tree.bounds.max_attempts for tree in trees)
     budgets = (1, maximum) if requested is None else tuple(requested)
-    if (len(budgets) < 2 or len(set(budgets)) != len(budgets)
-            or any(type(budget) is not int or not 1 <= budget <= maximum for budget in budgets)):
+    if (len(budgets) < 2 or any(type(budget) is not int or not 1 <= budget <= maximum for budget in budgets)
+            or len(set(budgets)) != len(budgets)):
         raise ValueError(f"Choose at least two distinct budgets supported by every tree (maximum {maximum}).")
     return tuple(sorted(budgets))
 

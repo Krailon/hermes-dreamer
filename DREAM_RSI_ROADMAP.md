@@ -23,7 +23,7 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Capability | Arithmetic benchmark | Ordinary Hermes sessions | Repository search |
 | --- | --- | --- | --- |
 | Capture and verification | Versioned discovery trees record attempts and scores from an exact integer verifier. | Opt-in captures record request and retry decisions, response backtracking, and linked delegation outcomes. Operators can attach project verification to a captured turn. | Phase 6 collects bounded repository discovery trees with independent verification for each attempt. |
-| Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The policy bounds the standard transient API retry gate on eligible root turns. Replay follows recorded decisions up to the first divergence. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. Live collection shares the serial decision interface. |
+| Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The retry policy bounds the transient API retry gate. Opted-in interactive CLI turns can run verified repository search and cap direct children. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. Live collection shares the serial decision interface. |
 | Candidate generation | The Hermes auxiliary client proposes bounded JSON policies using benchmark training traces. | Local learning ranks two retry ceilings and checks the nomination on separate holdout captures. | Phase 8 proposes and refines constrained search policies across collections of repository trees and multiple budgets. |
 | Validation and deployment | Tool-free sessions enforce an attempt budget. The registry supports offline shadow, resumable canaries, manual promotion, and rollback. | Paired trials use disposable Docker workspaces. The profile registry supports explicit promotion, disable, rollback, and operator-run monitoring. | Phase 9 validates learned policies in paired Docker trials on fresh tasks. Phase 10 extends deployment to ordinary sessions. |
 | Repeated improvement | The benchmark cycle checkpoints collection through canary and pauses for manual promotion. | An operator-started cycle can promote a one-attempt reduction with per-invocation authorization and two passing paired cohorts. | Phase 9 demonstrates repeated search-policy learning and redeployment on repository tasks. |
@@ -88,7 +88,7 @@ flowchart TD
 
 ## 5. Suggested implementation sequence
 
-Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–9 add verified repository tree collection, replay, offline search-policy learning, and repeated redeployment in Docker trials. Phase 10 brings validated search actions into ordinary sessions.
+Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–9 add verified repository tree collection, replay, offline search-policy learning, and repeated redeployment in Docker trials. Phase 10 deploys validated search and delegation policies in opt-in interactive CLI sessions.
 
 ### Phase 0 — Audit and establish a baseline
 
@@ -604,9 +604,71 @@ HERMES_TEST_DOCKER_IMAGE=debian:trixie-20261020-slim@sha256:62bd423aeee912639ca8
 
 ### Phase 10 — Deploy broader search policies to ordinary sessions
 
-- [ ] Start with bounded stopping and refinement in opt-in profiles. Extend eligibility to branch selection and delegation budgets after collecting and verifying evidence for those actions.
-- [ ] Reuse the profile registry, canary, monitoring, disable, and rollback workflows. Demonstrate in live paired trials that each new action respects the profile’s existing permissions and budgets.
-- [ ] Verify that eligible ordinary turns use the promoted search policy. Demonstrate that disabling the policy restores incumbent behavior and that monitoring restores the predecessor after a verified regression.
+- [x] Start with bounded stopping and refinement in opt-in profiles. Extend eligibility to branch selection and delegation budgets after collecting and verifying evidence for those actions.
+- [x] Reuse the profile registry, canary, monitoring, disable, and rollback workflows. Demonstrate in live paired trials that each new action respects the profile’s existing permissions and budgets.
+- [x] Verify that eligible ordinary turns use the promoted search policy. Demonstrate that disabling the policy restores incumbent behavior and that monitoring restores the predecessor after a verified regression.
+
+The initial rollout targets the local interactive `hermes chat` CLI. The CLI's gateway owner binds
+each verified task to the authenticated submission that selected it. The scripted prelude uses the
+normal tool dispatcher. The tool consumes the task authorization once and gets the pinned source,
+prompt, verifier, and limits from the profile's task manifest.
+
+For repository search, enable the `verified-repository` plugin and give the session the `terminal`
+and `verified_repository` toolsets. Configure the profile's terminal backend as Docker.
+
+```yaml
+exploration:
+  search:
+    enabled: true
+    tasks_manifest: verified-tasks.json
+  delegation:
+    enabled: true
+```
+
+Both policies are opt-in. Configure only the sections you use. The manifest path resolves from the
+profile directory. It uses the version 1 trial manifest format and lists the tasks available to
+`/explore-task <task-id>`. The task runs from pinned Git in disposable Docker workspaces and
+returns its verified outcome, attempt path, and measured costs to the turn. The profile's command
+denials and the owning turn's remaining compute limits apply.
+
+```bash
+hermes exploration deploy search stage --report learning.json --train train.json --holdout holdout.json
+hermes exploration deploy search canary --candidate "$CANDIDATE_ID" --tasks fresh-canary.json
+hermes exploration deploy search promote --candidate "$CANDIDATE_ID"
+hermes exploration deploy search monitor --tasks fresh-monitor.json
+hermes exploration deploy delegation stage --max-children 1
+```
+
+Search staging recalculates training and holdout scores over the original trees. Promote verified
+stopping and refinement before introducing branch selection. Delegation has its own canary,
+promotion, and monitoring commands under `deploy delegation`. The first rollout verifies the
+inherited default delegation route with leaf children (`delegation.orchestrator_enabled: false`).
+The ceiling counts direct children
+across the whole root turn. Existing batch validation, concurrency, approvals, and delivery
+continue to apply.
+
+`status` reports each lane's independent activation and paired evidence. `rollback` restores
+the previous activation, and `disable` returns search to FIFO or delegation to the profile's
+configured behavior. Monitoring rolls back on a verified pass-to-fail regression. Unknown
+verification outcomes leave the active policy in place.
+
+#### Reproducible interactive CLI and Docker result
+
+The fixture uses scripted loopback model responses, real Hermes turns, pinned Docker workspaces,
+and independent verifiers. At attempt budgets 2 and 4, the stopping and refinement canary reduced
+requests from 12 to 8. The branch selection canary reduced requests from 8 to 4 against that
+predecessor. Both preserved all verified passes. The delegation canary reduced combined root
+and child requests from 6 to 5, kept its verified pass, and exercised the child ceiling.
+
+The interactive test ran the branch policy, restored the predecessor after a verified monitoring
+regression, and restored FIFO after disable. It also exercised delegation enforcement and manual
+rollback. Separate tests cover profile-scoped command denials, an exhausted owning turn budget,
+native CLI authorization, an inconclusive canary, and route drift.
+
+```bash
+HERMES_TEST_DOCKER_IMAGE=debian:trixie-20261020-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad \
+  scripts/run_tests.sh tests/hermes_cli/test_exploration_policy_deploy.py
+```
 
 ## 6. Guidance for Codex
 

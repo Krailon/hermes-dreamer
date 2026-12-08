@@ -6,11 +6,11 @@ from hashlib import sha256
 import io
 import json
 import os
-from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli.exploration_trial_sandbox import CommandResult, SnapshotUnavailable, TrialDocker
+from hermes_cli.exploration_trial import TrialSetup
 from hermes_constants import get_hermes_home
 from tests.agent.test_run_agent import _mock_response, _mock_tool_call
 from tests.hermes_cli.test_exploration_runtime_learning import _command, _fixture_commit, _json
@@ -75,7 +75,7 @@ def _patch_runner(monkeypatch, docker, *, interrupt_at=None):
 
     monkeypatch.setattr("hermes_cli.exploration_tree._run_agent", run_agent)
     monkeypatch.setattr("hermes_cli.exploration_tree.prepare_trial",
-                        lambda _manifest: SimpleNamespace(docker=docker, identity={"provider": "custom"}))
+                        lambda _manifest: TrialSetup(docker, {}, {"provider": "custom"}, {}, False))
     return calls
 
 
