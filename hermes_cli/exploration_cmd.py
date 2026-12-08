@@ -37,6 +37,12 @@ def build_exploration_parser(subparsers) -> None:
     trial.add_argument("--tasks", required=True, type=Path, help="Versioned paired-trial task manifest JSON")
     trial.add_argument("--output", required=True, type=Path, help="Write the paired trial report here")
     trial.set_defaults(func=_trial)
+    tree = commands.add_parser("collect-tree", help="Collect a verified discovery tree on one repository task")
+    tree.add_argument("--tasks", required=True, type=Path, help="Trial manifest JSON with one task")
+    tree.add_argument("--output", required=True, type=Path, help="Write discovery tree metadata here")
+    tree.add_argument("--branches", type=int, choices=range(1, 5), default=2, help="Independent starts (default 2)")
+    tree.add_argument("--refinements", type=int, choices=range(3), default=1, help="Refinements per branch (default 1)")
+    tree.set_defaults(func=_collect_tree)
     deploy = commands.add_parser("deploy", help="Stage, activate, and monitor a profile retry policy")
     rollout = deploy.add_subparsers(dest="deployment_command", required=True)
     descriptions = {"stage": "Recheck a learning report against this profile's captures",
@@ -118,6 +124,21 @@ def _trial(args) -> None:
         raise SystemExit(130) from None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Exploration trial failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def _collect_tree(args) -> None:
+    from hermes_cli.exploration_tree import collect_tree
+    from hermes_cli.exploration_trial import read_manifest
+
+    try:
+        _distinct_output(args.output, args.tasks)
+        with redirect_stdout(sys.stderr):
+            collect_tree(read_manifest(args.tasks), args.output, branches=args.branches, refinements=args.refinements)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Repository discovery collection failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
 
 
