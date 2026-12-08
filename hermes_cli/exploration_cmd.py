@@ -42,7 +42,13 @@ def build_exploration_parser(subparsers) -> None:
     tree.add_argument("--output", required=True, type=Path, help="Write discovery tree metadata here")
     tree.add_argument("--branches", type=int, choices=range(1, 5), default=2, help="Independent starts (default 2)")
     tree.add_argument("--refinements", type=int, choices=range(3), default=1, help="Refinements per branch (default 1)")
+    tree.add_argument("--policy", type=Path, help="Explicit serial action plan JSON")
     tree.set_defaults(func=_collect_tree)
+    tree_replay = commands.add_parser("replay-tree", help="Replay recorded repository search without running attempts")
+    tree_replay.add_argument("--tree", required=True, type=Path, help="Repository discovery tree JSON")
+    tree_replay.add_argument("--policy", type=Path, help="Explicit action plan JSON (default: recorded path)")
+    tree_replay.add_argument("--budget", type=int, help="Maximum attempts in replay (default: tree budget)")
+    tree_replay.set_defaults(func=_replay_tree)
     deploy = commands.add_parser("deploy", help="Stage, activate, and monitor a profile retry policy")
     rollout = deploy.add_subparsers(dest="deployment_command", required=True)
     descriptions = {"stage": "Recheck a learning report against this profile's captures",
@@ -128,17 +134,35 @@ def _trial(args) -> None:
 
 
 def _collect_tree(args) -> None:
+    from hermes_cli.exploration_analysis import read_json
+    from hermes_cli.exploration_frontier import ActionPlan
     from hermes_cli.exploration_tree import collect_tree
     from hermes_cli.exploration_trial import read_manifest
 
     try:
-        _distinct_output(args.output, args.tasks)
+        inputs = [args.tasks] if args.policy is None else [args.tasks, args.policy]
+        _distinct_output(args.output, *inputs)
+        policy = ActionPlan.from_dict(read_json(args.policy)) if args.policy is not None else None
         with redirect_stdout(sys.stderr):
-            collect_tree(read_manifest(args.tasks), args.output, branches=args.branches, refinements=args.refinements)
+            collect_tree(read_manifest(args.tasks), args.output, branches=args.branches, refinements=args.refinements, policy=policy)
     except KeyboardInterrupt:
         raise SystemExit(130) from None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Repository discovery collection failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def _replay_tree(args) -> None:
+    from hermes_cli.exploration_analysis import read_json
+    from hermes_cli.exploration_frontier import ActionPlan
+    from hermes_cli.exploration_tree_replay import RecordedTree, replay_tree
+
+    try:
+        tree = RecordedTree.from_dict(read_json(args.tree))
+        policy = ActionPlan.from_dict(read_json(args.policy)) if args.policy is not None else None
+        print(json.dumps(replay_tree(tree, policy, budget=args.budget), indent=2))
+    except (OSError, ValueError) as exc:
+        print(f"Repository tree replay failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
 
 
