@@ -13,29 +13,20 @@ The goal is to improve how Hermes orchestrates its existing capabilities through
 - Foundation branch: `codex/dream-rsi-replay-seam`
 - Upstream PR: [#122498 — feat(agent): add replayable exploration policy seam](https://github.com/NousResearch/hermes-agent/pull/122498)
 - Related upstream proposal: [Issue #117030 — Replay-based self-improvement for Hermes exploration policies](https://github.com/NousResearch/hermes-agent/issues/117030)
-- Research reference: [Google Research Dream-RSI implementation](https://github.com/google-research/dream-rsi)
+- Research references include the [Dream-RSI paper](https://arxiv.org/abs/2609.14858) and the [Google Research implementation](https://github.com/google-research/dream-rsi).
 - Local project convention: `dream-rsi` is the integration branch; `dream-rsi-foundation` preserves the imported PR snapshot, if created using the recommended setup commands.
 
 The project is based on an independently maintained, upstream-tracking Hermes fork. Preserve the foundation commits and their authorship. Avoid making the integration dependent on Nagisa's mutable development branch.
 
-**Important:** The implementation statuses below are based on the prior review of PR #122498, not a local code audit or test run. Codex should verify each status against the actual checked-out commit before making changes. Treat the feature list as a working roadmap, not a specification of existing APIs or file paths.
-
 ## 3. Feature implementation status
 
-| Feature | Initial status | Scope / intended outcome |
-| --- | --- | --- |
-| Exploration event schema | Implemented | Versioned records of exploration decisions and their context. |
-| Trajectory capture and persistence | Implemented | Capture historical agent execution and exploration events for offline analysis. |
-| Offline replay simulator | Implemented — initial scope | Replay benchmark decisions and ordinary Hermes transient API retry gates without additional LLM calls. |
-| Bounded exploration policy interface | Partial | The benchmark controls starts, refinements, and stopping. The runtime trial policy applies a ceiling to the root turn's standard transient API retry gate. |
-| Rich branching and delegation capture | Implemented — opt-in runtime scope | Hermes records request and retry decisions, response backtracking, and linked delegation results across joined, background, and nested runs. |
-| Task-level outcome verification | Implemented — explicit verifier scope | The benchmark checks exact integer answers. Operators can attach a Hermes project verification result to an ordinary captured turn. Unverified outcomes remain unknown. |
-| Counterfactual policy evaluation expansion | Partial | Benchmark replay follows reachable branches. Runtime replay follows the recorded retry decisions up to the first divergence. |
-| LLM-driven candidate policy generation | Partial | The Hermes auxiliary client proposes bounded JSON policies from benchmark training traces. Runtime learning ranks two retry ceilings locally and replays the nomination on separate holdout captures. |
-| Policy sandbox and validation | Partial | The benchmark validates JSON rules and enforces its attempt budget in tool-free sessions. Runtime trials validate a bounded retry policy and confine repository tools and verification to disposable Docker workspaces. |
-| Shadow deployment and canary testing | Partial | The benchmark runs offline shadow and a resumable synthetic canary. Runtime paired trials compare an incumbent and candidate on operator-supplied repository tasks. |
-| Policy promotion and rollback | Implemented — benchmark and runtime retry scope | The benchmark and profile-local retry registries require explicit promotion. Both support manual rollback and rollback on a verified paired monitoring regression. |
-| Automated recursive improvement cycle | Implemented — bounded runtime retry scope | The benchmark cycle pauses for manual promotion. The ordinary-session cycle can promote a one-attempt reduction with invocation-scoped authorization and two passing paired cohorts. |
+| Capability | Arithmetic benchmark | Ordinary Hermes sessions | Planned repository search |
+| --- | --- | --- | --- |
+| Capture and verification | Versioned discovery trees record attempts and scores from an exact integer verifier. | Opt-in captures record request and retry decisions, response backtracking, and linked delegation outcomes. Operators can attach project verification to a captured turn. | Phase 6 adds bounded repository discovery trees with independent verification for each attempt. |
+| Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The policy bounds the standard transient API retry gate on eligible root turns. Replay follows recorded decisions up to the first divergence. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. |
+| Candidate generation | The Hermes auxiliary client proposes bounded JSON policies using benchmark training traces. | Local learning ranks two retry ceilings and checks the nomination on separate holdout captures. | Phase 8 proposes and refines constrained search policies across collections of repository trees and multiple budgets. |
+| Validation and deployment | Tool-free sessions enforce an attempt budget. The registry supports offline shadow, resumable canaries, manual promotion, and rollback. | Paired trials use disposable Docker workspaces. The profile registry supports explicit promotion, disable, rollback, and operator-run monitoring. | Phases 9–10 validate learned search policies on fresh repository tasks before extending ordinary-session deployment. |
+| Repeated improvement | The benchmark cycle checkpoints collection through canary and pauses for manual promotion. | An operator-started cycle can promote a one-attempt reduction with per-invocation authorization and two passing paired cohorts. | Phase 9 demonstrates repeated search-policy learning and redeployment on repository tasks. |
 
 Existing explicit verifier scores and replay coverage reporting should be preserved and extended. Unverified outcomes must not silently become successes or failures.
 
@@ -97,7 +88,7 @@ flowchart TD
 
 ## 5. Suggested implementation sequence
 
-The ordering below is a proposed engineering sequence, not an assertion that every feature must be implemented in this exact order.
+Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phase 6 is the next implementation milestone. Phases 6–9 target research parity on verified repository tasks. Phase 10 brings validated search actions into ordinary sessions.
 
 ### Phase 0 — Audit and establish a baseline
 
@@ -411,16 +402,48 @@ leave the stage available for manual review. `deploy status` shows the cycle, ev
 history. Operator-run monitoring, `rollback`, and `disable` apply to an automatically promoted
 policy in the same way as a manually promoted policy.
 
+### Phase 6 — Build verified repository discovery trees
+
+- [ ] Run bounded independent branches and parent-linked refinements on a pinned repository task. Give each attempt an isolated workspace and run the same independent verifier on each result.
+- [ ] Persist a versioned tree with parent and attempt IDs, available actions, artifact lineage, verifier outcomes, and measured costs. Preserve an explicit unknown outcome when verification cannot finish.
+- [ ] Demonstrate a repeatable repository run whose exported tree contains sibling branches, a child refinement, and both verified and unknown outcomes.
+
+### Phase 7 — Replay alternative repository search policies
+
+- [ ] Use one bounded decision interface for live search and offline replay. Support choosing among recorded branches, reordering attempts, selecting parallel groups, and stopping within the evaluation budget.
+- [ ] Replay a recorded policy and recover its exact decision path. Report replay coverage, verified outcomes, and recorded costs. Mark unrecorded actions as unsupported and retain uncertainty where outcomes or costs are unavailable.
+- [ ] Replay a second policy that changes branch order or selection, parallel grouping, or stopping. Verify that supported results come from recorded attempts without model calls, tool execution, or verifier reruns.
+
+### Phase 8 — Optimize policies across repository discovery trees
+
+- [ ] Use a modular offline loop to propose, score, and refine constrained search policies across accumulated repository trees and multiple compute budgets. Keep the task verifier, tool permissions, and promotion rules under harness control.
+- [ ] Compare candidates with a fixed incumbent using disjoint training and holdout cohorts. Report verified success, measured compute, and replay coverage at each budget used for comparison.
+- [ ] Demonstrate a candidate that changes a supported search decision and meets predefined holdout selection criteria. Keep the incumbent when the evidence falls short.
+
+### Phase 9 — Demonstrate research parity on repository tasks
+
+- [ ] Run at least two rounds of offline policy learning and online redeployment. Add verified trees from each round to the replay pool for the next round.
+- [ ] Compare the learned policy with fixed exploration on fresh repository tasks, using the same agent, verifiers, and available budgets in both arms. Keep these tasks disjoint from the cohorts used to learn and select the policy.
+- [ ] Publish a reproducible result on a fresh multi-task cohort that preserves verified success and uses less compute. Include observed savings, replay coverage, unknown outcomes, and regressions.
+
+### Phase 10 — Deploy broader search policies to ordinary sessions
+
+- [ ] Start with bounded stopping and refinement in opt-in profiles. Extend eligibility to branch selection and delegation budgets after collecting and verifying evidence for those actions.
+- [ ] Reuse the profile registry, canary, monitoring, disable, and rollback workflows. Demonstrate in live paired trials that each new action respects the profile’s existing permissions and budgets.
+- [ ] Verify that eligible ordinary turns use the promoted search policy. Demonstrate that disabling the policy restores incumbent behavior and that monitoring restores the predecessor after a verified regression.
+
 ## 6. Guidance for Codex
 
-Start with Phase 0. Read repository-level and applicable nested `AGENTS.md` instructions before editing. Inspect the implementation rather than assuming names, locations or interfaces from this document. Report the baseline test results, the actual feature status, and a small first implementation milestone grounded in the code.
+Continue with the first open phase. Read repository-level and applicable nested `AGENTS.md` instructions before editing. Inspect the current code for the relevant entry points and interfaces. Report the baseline test results, the actual feature status, and a small first implementation milestone grounded in the code.
 
 Prefer small, reviewable commits, focused tests, backward-compatible changes and clear separation between trusted runtime code and experimental optimization code. Preserve upstream compatibility wherever practical. Do not silently expand the project into general-purpose autonomous code rewriting.
 
 For each implementation milestone, update this roadmap with the relevant code paths, tests, known limitations and outstanding work. Do not mark features complete solely because a scaffold exists; require working behavior and supporting tests.
 
-## 7. Initial success criteria
+## 7. Success criteria
 
-A minimum end-to-end demonstration should show that Hermes can collect verified exploration history, generate a candidate policy offline, evaluate that candidate against its current policy on supported replay data, validate it against held-out or fresh tasks, and activate it through a controlled promotion mechanism. The demonstration must also show that Hermes can revert to its previous policy and retain normal operation when the integration is disabled.
+- **Completed retry loop.** Hermes collects verified ordinary-session captures, nominates a retry ceiling offline, evaluates it on supported replay and fresh paired tasks, and activates it with operator authorization. Tests cover restoring the predecessor and returning to configured retries.
+- **Repository research parity.** Hermes builds verified discovery trees, replays and improves policies that make different search choices, and redeploys those policies over multiple rounds. On fresh repository tasks, the learned policy preserves verified success and reduces measured compute against a reproducible fixed baseline.
+- **Broader ordinary-session rollout.** Eligible opt-in sessions can use validated stopping, refinement, branching, and delegation budget policies. Each action has live paired evidence, respects existing permissions and budgets, and supports disable and rollback.
 
-Improvement should be measured against a reproducible baseline. A policy that lowers cost but materially reduces task success, exceeds permissions, or lacks sufficient evaluation coverage is not a successful improvement.
+Report success, cost, coverage, and unknown outcomes separately when measuring improvement against the baseline.
