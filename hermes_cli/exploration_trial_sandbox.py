@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 import os
 from pathlib import Path
 import subprocess
@@ -14,10 +15,25 @@ from tools.environments.docker import find_docker
 from tools.environments.remote_common import run_capture
 
 
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class CommandResult:
     exit_code: int | None
     output: str = ""
+
+
+class SnapshotUnavailable(ValueError):
+    """The workspace could not be exported or seeded from its archive."""
+
+    def __init__(self, message: str, *, reason: str = "snapshot_unavailable") -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+class WorkspaceUnavailable(ValueError):
+    """Docker could not allocate a disposable workspace."""
 
 
 class TrialDocker:
@@ -57,7 +73,7 @@ class TrialDocker:
         try:
             created = self._control("volume", "create", "--driver", "local", name)
             if created.returncode != 0:
-                raise ValueError(f"Could not allocate a disposable trial workspace: {created.stderr.strip()}")
+                raise WorkspaceUnavailable(f"Could not allocate a disposable trial workspace: {created.stderr.strip()}")
             yield name
         finally:
             removed = self._control("volume", "rm", name)
@@ -68,9 +84,10 @@ class TrialDocker:
         with archive.open("rb") as source:
             result = self.run(workspace, "tar -xf -", timeout=60, source=source)
         if result.exit_code != 0:
-            raise ValueError("Could not materialize the pinned Git snapshot in the trial workspace.")
+            raise SnapshotUnavailable("Could not materialize the snapshot in the trial workspace.", reason="seed_failed")
 
-    def run(self, workspace: str, command: str, *, timeout: int, source: BinaryIO | None = None) -> CommandResult:
+    @contextmanager
+    def _container(self, workspace: str, command: str):
         name = f"hermes-exploration-{uuid4().hex}"
         try:
             created = self._control(
@@ -83,20 +100,71 @@ class TrialDocker:
                 "--entrypoint", "/bin/sh",
                 self.image, "-c", command,
             )
-            if created.returncode != 0:
-                return CommandResult(None)
-            output = self._start(name, source, timeout)
-            state = self._control("inspect", "--format", "{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}", name)
-            fields = state.stdout.split()
-            if state.returncode or len(fields) != 3 or fields[:2] != ["exited", "false"] or not fields[2].isdigit():
-                return CommandResult(None)
-            return CommandResult(int(fields[2]), output)
-        except subprocess.TimeoutExpired:
-            return CommandResult(None)
+            yield name if created.returncode == 0 else None
         finally:
             removed = self._control("rm", "--force", "--volumes", name)
             if removed.returncode and self._control("container", "inspect", name).returncode == 0:
                 raise ValueError(f"Could not remove disposable trial container {name}.")
+
+    def _exit_code(self, name: str) -> int | None:
+        state = self._control("inspect", "--format", "{{.State.Status}} {{.State.OOMKilled}} {{.State.ExitCode}}", name)
+        fields = state.stdout.split()
+        if state.returncode or len(fields) != 3 or fields[:2] != ["exited", "false"] or not fields[2].isdigit():
+            return None
+        return int(fields[2])
+
+    def run(self, workspace: str, command: str, *, timeout: int, source: BinaryIO | None = None) -> CommandResult:
+        try:
+            with self._container(workspace, command) as name:
+                if name is None:
+                    return CommandResult(None)
+                output = self._start(name, source, timeout)
+                return CommandResult(self._exit_code(name), output)
+        except subprocess.TimeoutExpired:
+            return CommandResult(None)
+
+    def snapshot(self, workspace: str, archive: Path) -> str:
+        """Keep the tar byte stream separate from diagnostics and out of host extraction paths."""
+        try:
+            with self._container(workspace, "tar -cf - .") as name:
+                if name is None:
+                    raise SnapshotUnavailable("Could not start a container to export the workspace.")
+                digest = self._stream_snapshot(name, archive)
+                if self._exit_code(name) != 0:
+                    raise SnapshotUnavailable("Workspace snapshot export failed.")
+                return digest
+        except subprocess.TimeoutExpired as exc:
+            raise SnapshotUnavailable("Workspace snapshot export timed out.", reason="snapshot_timeout") from exc
+
+    def _stream_snapshot(self, name: str, archive: Path) -> str:
+        digest = sha256()
+        problems: list[Exception] = []
+        args = [self.executable, "start", "--attach", name]
+        with archive.open("xb") as target, subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as process:
+            def drain() -> None:
+                size = 0
+                try:
+                    for chunk in iter(lambda: process.stdout.read(64 * 1024), b""):
+                        size += len(chunk)
+                        if size > MAX_SNAPSHOT_BYTES:
+                            raise SnapshotUnavailable("Workspace snapshot exceeds the 64 MiB limit.", reason="snapshot_too_large")
+                        target.write(chunk)
+                        digest.update(chunk)
+                except (OSError, SnapshotUnavailable) as exc:
+                    problems.append(exc)
+                    if process.poll() is None:
+                        process.kill()
+
+            self._wait_for_output(process, drain, timeout=60)
+            if problems:
+                if isinstance(problems[0], SnapshotUnavailable):
+                    raise problems[0]
+                raise SnapshotUnavailable("Could not save the workspace snapshot.") from problems[0]
+            if process.returncode != 0 or target.tell() == 0:
+                raise SnapshotUnavailable("Workspace snapshot export failed.")
+        return digest.hexdigest()
 
     def _start(self, name: str, source: BinaryIO | None, timeout: int) -> str:
         capture = _BoundedOutputCollector(16_000)
@@ -110,13 +178,17 @@ class TrialDocker:
                 for chunk in iter(lambda: process.stdout.read(4096), ""):
                     capture.append(chunk)
 
-            reader = spawn_context_thread(drain, name="exploration-trial-output")
-            reader.start()
-            try:
-                process.wait(timeout=timeout)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-                reader.join()
+            self._wait_for_output(process, drain, timeout=timeout)
         return capture.render()
+
+    @staticmethod
+    def _wait_for_output(process: subprocess.Popen, drain, *, timeout: int) -> None:
+        reader = spawn_context_thread(drain, name="exploration-trial-output")
+        reader.start()
+        try:
+            process.wait(timeout=timeout)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            reader.join()

@@ -20,9 +20,9 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 
 ## 3. Feature implementation status
 
-| Capability | Arithmetic benchmark | Ordinary Hermes sessions | Planned repository search |
+| Capability | Arithmetic benchmark | Ordinary Hermes sessions | Repository search |
 | --- | --- | --- | --- |
-| Capture and verification | Versioned discovery trees record attempts and scores from an exact integer verifier. | Opt-in captures record request and retry decisions, response backtracking, and linked delegation outcomes. Operators can attach project verification to a captured turn. | Phase 6 adds bounded repository discovery trees with independent verification for each attempt. |
+| Capture and verification | Versioned discovery trees record attempts and scores from an exact integer verifier. | Opt-in captures record request and retry decisions, response backtracking, and linked delegation outcomes. Operators can attach project verification to a captured turn. | Phase 6 collects bounded repository discovery trees with independent verification for each attempt. |
 | Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The policy bounds the standard transient API retry gate on eligible root turns. Replay follows recorded decisions up to the first divergence. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. |
 | Candidate generation | The Hermes auxiliary client proposes bounded JSON policies using benchmark training traces. | Local learning ranks two retry ceilings and checks the nomination on separate holdout captures. | Phase 8 proposes and refines constrained search policies across collections of repository trees and multiple budgets. |
 | Validation and deployment | Tool-free sessions enforce an attempt budget. The registry supports offline shadow, resumable canaries, manual promotion, and rollback. | Paired trials use disposable Docker workspaces. The profile registry supports explicit promotion, disable, rollback, and operator-run monitoring. | Phases 9–10 validate learned search policies on fresh repository tasks before extending ordinary-session deployment. |
@@ -88,7 +88,7 @@ flowchart TD
 
 ## 5. Suggested implementation sequence
 
-Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phase 6 is the next implementation milestone. Phases 6–9 target research parity on verified repository tasks. Phase 10 brings validated search actions into ordinary sessions.
+Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phase 6 adds verified repository tree collection. Phase 7 is next, with replay, optimization, and research-parity evaluation following in Phases 7–9. Phase 10 brings validated search actions into ordinary sessions.
 
 ### Phase 0 — Audit and establish a baseline
 
@@ -404,9 +404,34 @@ policy in the same way as a manually promoted policy.
 
 ### Phase 6 — Build verified repository discovery trees
 
-- [ ] Run bounded independent branches and parent-linked refinements on a pinned repository task. Give each attempt an isolated workspace and run the same independent verifier on each result.
-- [ ] Persist a versioned tree with parent and attempt IDs, available actions, artifact lineage, verifier outcomes, and measured costs. Preserve an explicit unknown outcome when verification cannot finish.
-- [ ] Demonstrate a repeatable repository run whose exported tree contains sibling branches, a child refinement, and both verified and unknown outcomes.
+- [x] Run bounded independent branches and parent-linked refinements on a pinned repository task. Give each attempt an isolated workspace and run the same independent verifier on each result.
+- [x] Persist a versioned tree with parent and attempt IDs, available actions, artifact lineage, verifier outcomes, and measured costs. Preserve an explicit unknown outcome when verification cannot finish.
+- [x] Demonstrate a repeatable repository run whose exported tree contains sibling branches, a child refinement, and both verified and unknown outcomes.
+
+Use the single-task repository manifest format above. The defaults are two root branches and one
+refinement per branch. Use `--branches` from 1 to 4 and `--refinements` from 0 to 2.
+
+```bash
+hermes exploration collect-tree --tasks tasks.json --output tree.json --branches 2 --refinements 1
+```
+
+Roots start from the pinned Git commit. Refinements receive their immediate parent's output in a
+fresh workspace. The verifier runs against a separate copy using the same command each time. Keep
+the verifier assertions outside the editable checkout. Snapshots are limited to 64 MiB and used as
+temporary inputs during collection. The private JSON checkpoints retain the decision frontier,
+input and output digests, verifier identity and outcome, and measured requests, tokens, and times.
+An interrupted run preserves its completed prefix and marks the export `interrupted`.
+
+The Hermes-owned Git fixture uses a scripted provider and real Docker. It produces two sibling
+branches and two refinements with verified pass, verified fail, and unavailable verifier outcomes.
+It checks that an untracked binary file reaches the right child and that verifier writes and sibling
+files stay isolated. Set `HERMES_TEST_DOCKER_IMAGE` to a local pinned image with `/bin/sh`, `tar`, and
+`sha256sum` to repeat the live fixture.
+
+```bash
+scripts/run_tests.sh tests/hermes_cli/test_exploration_repository_tree.py \
+  -k test_collect_tree_verifies_isolated_repository_branches_in_docker
+```
 
 ### Phase 7 — Replay alternative repository search policies
 
