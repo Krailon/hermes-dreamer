@@ -23,7 +23,7 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Capability | Arithmetic benchmark | Ordinary Hermes sessions | Repository search |
 | --- | --- | --- | --- |
 | Capture and verification | Versioned discovery trees record attempts and scores from an exact integer verifier. | Opt-in captures record request and retry decisions, response backtracking, and linked delegation outcomes. Operators can attach project verification to a captured turn. | Phase 6 collects bounded repository discovery trees with independent verification for each attempt. |
-| Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The policy bounds the standard transient API retry gate on eligible root turns. Replay follows recorded decisions up to the first divergence. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. |
+| Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The policy bounds the standard transient API retry gate on eligible root turns. Replay follows recorded decisions up to the first divergence. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. Live collection shares the serial decision interface. |
 | Candidate generation | The Hermes auxiliary client proposes bounded JSON policies using benchmark training traces. | Local learning ranks two retry ceilings and checks the nomination on separate holdout captures. | Phase 8 proposes and refines constrained search policies across collections of repository trees and multiple budgets. |
 | Validation and deployment | Tool-free sessions enforce an attempt budget. The registry supports offline shadow, resumable canaries, manual promotion, and rollback. | Paired trials use disposable Docker workspaces. The profile registry supports explicit promotion, disable, rollback, and operator-run monitoring. | Phases 9–10 validate learned search policies on fresh repository tasks before extending ordinary-session deployment. |
 | Repeated improvement | The benchmark cycle checkpoints collection through canary and pauses for manual promotion. | An operator-started cycle can promote a one-attempt reduction with per-invocation authorization and two passing paired cohorts. | Phase 9 demonstrates repeated search-policy learning and redeployment on repository tasks. |
@@ -88,7 +88,7 @@ flowchart TD
 
 ## 5. Suggested implementation sequence
 
-Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phase 6 adds verified repository tree collection. Phase 7 is next, with replay, optimization, and research-parity evaluation following in Phases 7–9. Phase 10 brings validated search actions into ordinary sessions.
+Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–7 add verified repository tree collection and replay. Phase 8 is next, with research-parity evaluation in Phase 9. Phase 10 brings validated search actions into ordinary sessions.
 
 ### Phase 0 — Audit and establish a baseline
 
@@ -435,9 +435,44 @@ scripts/run_tests.sh tests/hermes_cli/test_exploration_repository_tree.py \
 
 ### Phase 7 — Replay alternative repository search policies
 
-- [ ] Use one bounded decision interface for live search and offline replay. Support choosing among recorded branches, reordering attempts, selecting parallel groups, and stopping within the evaluation budget.
-- [ ] Replay a recorded policy and recover its exact decision path. Report replay coverage, verified outcomes, and recorded costs. Mark unrecorded actions as unsupported and retain uncertainty where outcomes or costs are unavailable.
-- [ ] Replay a second policy that changes branch order or selection, parallel grouping, or stopping. Verify that supported results come from recorded attempts without model calls, tool execution, or verifier reruns.
+- [x] Use one bounded decision interface for live search and offline replay. Support choosing among recorded branches, reordering attempts, selecting parallel groups, and stopping within the evaluation budget.
+- [x] Replay a recorded policy and recover its exact decision path. Report replay coverage, verified outcomes, and recorded costs. Mark unrecorded actions as unsupported and retain uncertainty where outcomes or costs are unavailable.
+- [x] Replay a second policy that changes branch order or selection, parallel grouping, or stopping. Verify that supported results come from recorded attempts without model calls, tool execution, or verifier reruns.
+
+Replay an existing Phase 6 tree with its recorded decisions, or supply an explicit action plan.
+The default budget is the tree's recorded maximum. Set `--budget` to a smaller number to evaluate
+plans under a tighter limit.
+
+```bash
+hermes exploration replay-tree --tree tree.json
+hermes exploration replay-tree --tree tree.json --policy grouped.json --budget 3
+```
+
+The example `grouped.json` runs both recorded roots in reverse order as a group, selects one
+refinement, then stops. Each member of a group consumes one attempt. All members must be eligible
+before the group starts.
+
+```json
+{
+  "version": 1,
+  "steps": [
+    {"kind": "run", "attempt_ids": ["branch-2-attempt-0", "branch-1-attempt-0"]},
+    {"kind": "run", "attempt_ids": ["branch-1-attempt-1"]},
+    {"kind": "stop"}
+  ]
+}
+```
+
+The report includes the supported path, coverage of requested attempts, verdicts, known sums, and
+counts of missing measurements. An unsupported selection leaves the overall outcome unknown.
+Each group contributes the sum of its recorded attempt times. Wall-clock savings for hypothetical
+parallel execution are unmeasured.
+
+For live collection, `hermes exploration collect-tree --tasks tasks.json --output tree.json
+--policy serial.json` accepts a plan with one attempt ID per `run` step. The existing serial order
+is the default. The Docker fixture checks exact replay of its recorded path and verifies a second
+path with reordered roots, a parallel group, and an early stop while Docker and model calls are
+blocked during replay.
 
 ### Phase 8 — Optimize policies across repository discovery trees
 

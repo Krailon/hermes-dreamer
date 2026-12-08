@@ -136,6 +136,35 @@ def test_collection_branch_and_refinement_bounds(tmp_path, monkeypatch):
     assert [attempt["branch_id"] for attempt in tree["attempts"]] == [1, 2, 3, 4] * 3
 
 
+def test_serial_plan_controls_collection_and_offline_replay(tmp_path, monkeypatch, capsys):
+    manifest, _ = _manifest(tmp_path)
+    output = tmp_path / "tree.json"
+    docker = _WorkspaceDouble()
+    calls = _patch_runner(monkeypatch, docker)
+    start, child = "branch-2-attempt-0", "branch-2-attempt-1"
+    parallel = _json(tmp_path / "parallel.json", {"version": 1, "steps": [
+        {"kind": "run", "attempt_ids": [start, "branch-1-attempt-0"]},
+    ]})
+    with pytest.raises(SystemExit, match="1"):
+        _command("collect-tree", "--tasks", manifest, "--output", output, "--policy", parallel)
+    assert "one attempt per step" in capsys.readouterr().err
+    assert not calls and docker.scratch is None and not output.exists()
+
+    serial = _json(tmp_path / "serial.json", {"version": 1, "steps": [
+        {"kind": "run", "attempt_ids": [start]}, {"kind": "run", "attempt_ids": [child]}, {"kind": "stop"},
+    ]})
+    _command("collect-tree", "--tasks", manifest, "--output", output, "--policy", serial)
+    tree = json.loads(output.read_text(encoding="utf-8"))
+    assert [attempt["attempt_id"] for attempt in tree["attempts"]] == [start, child]
+    assert tree["decisions"][-1]["available"][0]["attempt_id"] == "branch-1-attempt-0"
+    for args in ([], ["--policy", serial]):
+        _command("replay-tree", "--tree", output, *args)
+        replay = json.loads(capsys.readouterr().out)
+        assert replay["status"] == "completed" and replay["attempt_ids"] == [start, child]
+        assert replay["decisions"] == tree["decisions"]
+    assert len(calls) == 2
+
+
 def test_snapshot_byte_limit_cuts_off_the_export(tmp_path, monkeypatch):
     class Process:
         stdout = io.BytesIO(b"a\0\xffcdefgh\0ijk")
@@ -169,7 +198,7 @@ def test_snapshot_byte_limit_cuts_off_the_export(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not _IMAGE, reason="requires a real Docker daemon and local image")
-def test_collect_tree_verifies_isolated_repository_branches_in_docker(tmp_path, monkeypatch):
+def test_collect_tree_verifies_isolated_repository_branches_in_docker(tmp_path, monkeypatch, capsys):
     manifest, _ = _manifest(tmp_path, _IMAGE)
     output = tmp_path / "tree.json"
     (get_hermes_home() / "config.yaml").write_text("model: {streaming: false}\n", encoding="utf-8")
@@ -221,3 +250,22 @@ def test_collect_tree_verifies_isolated_repository_branches_in_docker(tmp_path, 
     assert [item["parent_id"] for item in children] == [item["attempt_id"] for item in roots]
     assert [item["input_digest"] for item in children] == [item["output_digest"] for item in roots]
     assert [item["root_harness_requests"] for item in tree["attempts"]] == [2, 2, 2, 2]
+
+    def forbid_execution(*_args, **_kwargs):
+        pytest.fail("Offline replay attempted to launch a model, container, or verifier.")
+
+    monkeypatch.setattr(TrialDocker, "_control", forbid_execution)
+    monkeypatch.setattr("run_agent.AIAgent._interruptible_api_call", forbid_execution)
+    capsys.readouterr()
+    _command("replay-tree", "--tree", output)
+    recorded = json.loads(capsys.readouterr().out)
+    assert recorded["decisions"] == tree["decisions"] and recorded["outcome"] == "pass"
+
+    reordered = [roots[1]["attempt_id"], roots[0]["attempt_id"], children[0]["attempt_id"]]
+    policy = _json(tmp_path / "grouped.json", {"version": 1, "steps": [
+        {"kind": "run", "attempt_ids": reordered[:2]}, {"kind": "run", "attempt_ids": reordered[2:]}, {"kind": "stop"},
+    ]})
+    _command("replay-tree", "--tree", output, "--policy", policy, "--budget", 3)
+    alternative = json.loads(capsys.readouterr().out)
+    assert alternative["attempt_ids"] == reordered and alternative["outcome"] == "pass"
+    assert alternative["costs"]["root_harness_requests"] == {"known_sum": 6, "missing_attempts": 0}

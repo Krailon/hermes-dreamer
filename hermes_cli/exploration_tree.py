@@ -1,6 +1,6 @@
 """Collect a bounded, verified discovery tree on one pinned repository task."""
 
-from collections import deque
+from collections.abc import Iterator
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from hashlib import file_digest, sha256
@@ -10,24 +10,10 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
+from hermes_cli.exploration_frontier import STOP, ActionPlan, Attempt, Bounds, Frontier
 from hermes_cli.exploration_trial import TrialManifest, TrialSetup, _run_agent, _snapshot, _verification, prepare_trial
 from hermes_cli.exploration_trial_sandbox import MAX_SNAPSHOT_BYTES, SnapshotUnavailable, WorkspaceUnavailable
 from utils import atomic_json_write
-
-
-@dataclass(frozen=True)
-class Attempt:
-    branch_id: int
-    depth: int = 0
-    parent_id: str | None = None
-
-    @property
-    def id(self) -> str:
-        return f"branch-{self.branch_id}-attempt-{self.depth}"
-
-    def action(self) -> dict:
-        return {"kind": "start" if self.parent_id is None else "refine", "attempt_id": self.id,
-                "branch_id": self.branch_id, "parent_id": self.parent_id}
 
 
 @dataclass(frozen=True)
@@ -87,35 +73,54 @@ def _collect_attempt(attempt: Attempt, source: Snapshot, parent_verdict: str | N
             "elapsed_ms": round((monotonic() - start) * 1000), **metrics}, snapshot
 
 
+def _serial_groups(frontier: Frontier, policy: ActionPlan | None) -> Iterator[tuple[str, ...]]:
+    if policy is not None:
+        yield from policy.groups
+        return
+    while frontier.available:
+        yield (frontier.available[0].id,)
+
+
+def _validate_live_policy(bounds: Bounds, policy: ActionPlan) -> None:
+    frontier = Frontier(bounds)
+    for ids in policy.groups:
+        if len(ids) != 1:
+            raise ValueError("Live collection accepts one attempt per step. Use replay-tree for parallel groups.")
+        attempts = frontier.select(ids)
+        # Preflight assuming each attempt produces a usable snapshot. Execution
+        # checks the real frontier again after observing each result.
+        frontier.complete(attempts, set(ids))
+
+
 def _collect(tree: dict, manifest: TrialManifest, setup: TrialSetup, base: Snapshot,
-             scratch: Path, output: Path) -> None:
-    frontier = deque(Attempt(branch) for branch in range(1, tree["budget"]["branches"] + 1))
+             scratch: Path, output: Path, frontier: Frontier, policy: ActionPlan | None) -> None:
     parents: dict[str, tuple[Snapshot, str]] = {}
-    stop = {"kind": "stop"}
-    while frontier:
-        available = [pending.action() for pending in frontier] + [stop]
-        attempt = frontier.popleft()
-        tree["decisions"].append({"available": available, "selected": attempt.action()})
+    for ids in _serial_groups(frontier, policy):
+        attempts = frontier.select(ids)
+        attempt, = attempts
+        tree["decisions"].append({"available": frontier.actions(), "selected": attempt.action()})
         source, verdict = parents.pop(attempt.parent_id) if attempt.parent_id is not None else (base, None)
         record, snapshot = _collect_attempt(attempt, source, verdict, manifest, setup, scratch)
         tree["attempts"].append(record)
         if attempt.parent_id is not None:
             source.path.unlink()
         if snapshot is not None:
-            if attempt.depth < tree["budget"]["refinements_per_branch"]:
-                frontier.append(Attempt(attempt.branch_id, attempt.depth + 1, attempt.id))
+            if attempt.depth < frontier.max_refinements:
                 parents[attempt.id] = (snapshot, record["verification"]["outcome"])
             else:
                 snapshot.path.unlink()
+        frontier.complete(attempts, {attempt.id} if snapshot is not None else set())
         atomic_json_write(output, tree, mode=0o600)
-    tree["decisions"].append({"available": [stop], "selected": stop})
+    tree["decisions"].append({"available": frontier.actions(), "selected": STOP})
 
 
-def collect_tree(manifest: TrialManifest, output: Path, *, branches: int = 2, refinements: int = 1) -> None:
+def collect_tree(manifest: TrialManifest, output: Path, *, branches: int = 2, refinements: int = 1,
+                 policy: ActionPlan | None = None) -> None:
     if len(manifest.tasks) != 1:
         raise ValueError("Repository discovery collection requires exactly one task.")
-    if type(branches) is not int or not 1 <= branches <= 4 or type(refinements) is not int or not 0 <= refinements <= 2:
-        raise ValueError("Choose 1–4 branches and 0–2 refinements per branch.")
+    bounds = Bounds(branches, refinements)
+    if policy is not None:
+        _validate_live_policy(bounds, policy)
 
     task = manifest.tasks[0]
     with TemporaryDirectory(prefix="hermes-discovery-") as directory:
@@ -126,12 +131,12 @@ def collect_tree(manifest: TrialManifest, output: Path, *, branches: int = 2, re
                 "task_id": task.id, "commit": task.commit, "base_digest": base.digest, "image": setup.docker.image,
                 "verifier_digest": sha256(task.verifier.encode()).hexdigest(),
                 "route": setup.identity, "budget": {"branches": branches, "refinements_per_branch": refinements,
-                                                     "max_attempts": branches * (refinements + 1),
+                                                     "max_attempts": bounds.max_attempts,
                                                      "per_attempt": manifest.budgets},
                 "attempts": [], "decisions": []}
         atomic_json_write(output, tree, mode=0o600)
         try:
-            _collect(tree, manifest, setup, base, scratch, output)
+            _collect(tree, manifest, setup, base, scratch, output, Frontier(bounds), policy)
         except KeyboardInterrupt:
             tree["status"] = "interrupted"
             atomic_json_write(output, tree, mode=0o600)
