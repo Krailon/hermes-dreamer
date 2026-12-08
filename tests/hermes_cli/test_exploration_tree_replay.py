@@ -72,6 +72,24 @@ def test_default_path_and_reordered_parallel_groups(tmp_path, capsys):
     assert _replay(tmp_path, capsys, tree, [_STOP])["outcome"] == "unknown"
 
 
+def test_capped_recording_replays_its_frontier_and_leaves_longer_paths_unsupported(tmp_path, capsys):
+    tree = _tree()
+    tree["budget"]["attempt_limit"] = 2
+    tree["attempts"] = tree["attempts"][:2]
+    tree["decisions"] = tree["decisions"][:2] + [{"available": [_STOP], "selected": _STOP}]
+
+    replay = _replay(tmp_path, capsys, tree)
+    assert replay["status"] == "completed" and replay["budget"] == 2
+    assert replay["decisions"] == tree["decisions"]
+
+    tree_path = _json(tmp_path / "tree.json", tree)
+    policy = _json(tmp_path / "fifo.json", {"version": 1, "kind": "repository-search-policy", "rules": []})
+    _command("replay-tree", "--tree", tree_path, "--policy", policy, "--budget", 4)
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["status"] == "unsupported"
+    assert replay["failure"]["attempt_ids"] == [_CHILD_1["attempt_id"]]
+
+
 @pytest.mark.parametrize(("steps", "budget", "status", "reason"), [
     ([_run(_ROOT_1, _ROOT_1)], None, "unsupported", "duplicate_attempt"),
     ([_run(_ROOT_1, _CHILD_1)], None, "unsupported", "attempt_unavailable"),

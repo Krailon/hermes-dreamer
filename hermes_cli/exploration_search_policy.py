@@ -1,5 +1,6 @@
 """Reusable serial search rules over the current replay frontier."""
 
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -110,3 +111,7 @@ class SearchPolicy:
                 if attempt is not None:
                     return attempt
         return available[0]
+
+    def groups(self, frontier: Frontier, outcomes: dict[str, str]) -> Iterator[tuple[str, ...]]:
+        while (attempt := self.select(frontier, outcomes)) is not None:
+            yield (attempt.id,)

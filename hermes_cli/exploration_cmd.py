@@ -47,7 +47,7 @@ def build_exploration_parser(subparsers) -> None:
     tree_replay = commands.add_parser("replay-tree", help="Replay recorded repository search without running attempts")
     tree_replay.add_argument("--tree", required=True, type=Path, help="Repository discovery tree JSON")
     tree_replay.add_argument("--policy", type=Path, help="Action plan, search policy, or tree learning report (default: recorded path)")
-    tree_replay.add_argument("--budget", type=int, help="Maximum attempts in replay (default: tree budget)")
+    tree_replay.add_argument("--budget", type=int, help="Maximum attempts in replay (default: recorded attempt limit)")
     tree_replay.set_defaults(func=_replay_tree)
     tree_learning = commands.add_parser("learn-tree", help="Learn a repository search policy from recorded trees")
     tree_learning.add_argument("--train", required=True, type=Path, help="Training manifest listing discovery tree JSON paths")
@@ -56,6 +56,10 @@ def build_exploration_parser(subparsers) -> None:
     tree_learning.add_argument("--budget", action="append", type=int, help="Attempt budget (repeat for at least two budgets)")
     tree_learning.add_argument("--incumbent", type=Path, help="Search policy or learning report to use as baseline (default: FIFO)")
     tree_learning.set_defaults(func=_learn_tree)
+    tree_campaign = commands.add_parser("cycle-tree", help="Run two search-policy improvement rounds and a fresh Docker evaluation")
+    tree_campaign.add_argument("--manifest", required=True, type=Path, help="Repository search campaign JSON")
+    tree_campaign.add_argument("--workspace", required=True, type=Path, help="New directory for trees, pools, and reports")
+    tree_campaign.set_defaults(func=_cycle_tree)
     deploy = commands.add_parser("deploy", help="Stage, activate, and monitor a profile retry policy")
     rollout = deploy.add_subparsers(dest="deployment_command", required=True)
     descriptions = {"stage": "Recheck a learning report against this profile's captures",
@@ -206,6 +210,22 @@ def _learn_tree(args) -> None:
 def _distinct_output(output: Path, *inputs: Path) -> None:
     if any(output.resolve() == path.resolve() for path in inputs):
         raise ValueError("The report output path must differ from the input paths.")
+
+
+def _cycle_tree(args) -> None:
+    from hermes_cli.exploration_tree_campaign import Campaign, run_campaign
+
+    try:
+        with redirect_stdout(sys.stderr):
+            report = run_campaign(Campaign.load(args.manifest), args.workspace)
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"Repository search campaign failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    print(json.dumps({"status": report["status"], "reason": report["reason"], "report": str(args.workspace / "report.json")}))
+    if report["status"] != "completed":
+        raise SystemExit(1)
 
 
 def _deploy(args) -> None:

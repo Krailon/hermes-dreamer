@@ -1,7 +1,7 @@
 """Evaluate a search plan using only the observations in a repository discovery tree."""
 
-from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import chain
 import re
 
 from hermes_cli.exploration_frontier import STOP, ActionPlan, Attempt, Bounds, Frontier, SelectionError
@@ -19,6 +19,7 @@ class RecordedTree:
     task_id: str
     status: str
     bounds: Bounds
+    attempt_limit: int
     attempts: dict[str, dict]
     decisions: list[dict]
 
@@ -32,20 +33,25 @@ class RecordedTree:
             raise ValueError("The tree needs run and task IDs.")
         if status not in ("running", "completed", "interrupted", "failed"):
             raise ValueError("Invalid discovery tree status.")
-        bounds = _read_bounds(raw.get("budget"))
+        bounds, limit = _read_bounds(raw.get("budget"))
         slots = _slots(bounds)
         attempts = _read_attempts(raw.get("attempts"), raw.get("base_digest"), slots)
+        if len(attempts) > limit:
+            raise ValueError("The tree contains more observations than its recorded attempt limit.")
         decisions = _read_decisions(raw.get("decisions"), slots, status)
-        return cls(run_id, task_id, status, bounds, attempts, decisions)
+        return cls(run_id, task_id, status, bounds, limit, attempts, decisions)
 
 
-def _read_bounds(raw: object) -> Bounds:
+def _read_bounds(raw: object) -> tuple[Bounds, int]:
     if not isinstance(raw, dict):
         raise ValueError("The tree needs a discovery budget.")
     bounds = Bounds(raw.get("branches"), raw.get("refinements_per_branch"))
     if type(raw.get("max_attempts")) is not int or raw["max_attempts"] != bounds.max_attempts:
         raise ValueError("The tree's attempt budget does not match its branch and refinement limits.")
-    return bounds
+    limit = raw.get("attempt_limit", bounds.max_attempts)
+    if type(limit) is not int or not 1 <= limit <= bounds.max_attempts:
+        raise ValueError("The recorded attempt limit must fit the tree budget.")
+    return bounds, limit
 
 
 def _slots(bounds: Bounds) -> dict[str, Attempt]:
@@ -178,23 +184,14 @@ def _report(tree: RecordedTree, budget: int, decisions: list[dict], observed: li
             "verifier_outcomes": counts, "costs": costs, "failure": failure}
 
 
-def _policy_groups(policy: SearchPolicy, frontier: Frontier, observed: list[dict]) -> Iterator[tuple[str, ...]]:
-    while True:
-        outcomes = {record["attempt_id"]: record["verification"]["outcome"] for record in observed}
-        attempt = policy.select(frontier, outcomes)
-        if attempt is None:
-            yield ()
-            return
-        yield (attempt.id,)
-
-
 def replay_tree(tree: RecordedTree, plan: ActionPlan | SearchPolicy | None = None, *, budget: int | None = None) -> dict:
-    frontier = Frontier(tree.bounds, budget)
+    frontier = Frontier(tree.bounds, tree.attempt_limit if budget is None else budget)
     limit = frontier.remaining
     decisions = []
     observed = []
+    outcomes: dict[str, str] = {}
     if isinstance(plan, SearchPolicy):
-        groups = _policy_groups(plan, frontier, observed)
+        groups = chain(plan.groups(frontier, outcomes), ((),))
     else:
         groups = _recorded_groups(tree) if plan is None else (*plan.groups, ())
     requested = 0
@@ -202,7 +199,7 @@ def replay_tree(tree: RecordedTree, plan: ActionPlan | SearchPolicy | None = Non
     failure = {"code": "recording_incomplete"}
     for index, ids in enumerate(groups):
         available = frontier.actions()
-        if plan is None and limit == tree.bounds.max_attempts and available != tree.decisions[index]["available"]:
+        if plan is None and limit == tree.attempt_limit and available != tree.decisions[index]["available"]:
             raise ValueError(f"Recorded frontier does not match the tree at decision {index + 1}.")
         if not ids:
             decisions.append({"available": available, "selected": STOP})
@@ -218,4 +215,5 @@ def replay_tree(tree: RecordedTree, plan: ActionPlan | SearchPolicy | None = Non
             break
         decisions.append({"available": available, "selected": selected})
         observed.extend(records)
+        outcomes.update((record["attempt_id"], record["verification"]["outcome"]) for record in records)
     return _report(tree, limit, decisions, observed, requested, status, failure)
