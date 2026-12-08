@@ -25,7 +25,7 @@ The project is based on an independently maintained, upstream-tracking Hermes fo
 | Capture and verification | Versioned discovery trees record attempts and scores from an exact integer verifier. | Opt-in captures record request and retry decisions, response backtracking, and linked delegation outcomes. Operators can attach project verification to a captured turn. | Phase 6 collects bounded repository discovery trees with independent verification for each attempt. |
 | Policy actions and replay | Policies choose starts, refinements, and stopping. Offline replay follows reachable branches. | The policy bounds the standard transient API retry gate on eligible root turns. Replay follows recorded decisions up to the first divergence. | Phase 7 replays branch choices, traversal order, parallel groups, and stopping over recorded repository attempts. Live collection shares the serial decision interface. |
 | Candidate generation | The Hermes auxiliary client proposes bounded JSON policies using benchmark training traces. | Local learning ranks two retry ceilings and checks the nomination on separate holdout captures. | Phase 8 proposes and refines constrained search policies across collections of repository trees and multiple budgets. |
-| Validation and deployment | Tool-free sessions enforce an attempt budget. The registry supports offline shadow, resumable canaries, manual promotion, and rollback. | Paired trials use disposable Docker workspaces. The profile registry supports explicit promotion, disable, rollback, and operator-run monitoring. | Phases 9–10 validate learned search policies on fresh repository tasks before extending ordinary-session deployment. |
+| Validation and deployment | Tool-free sessions enforce an attempt budget. The registry supports offline shadow, resumable canaries, manual promotion, and rollback. | Paired trials use disposable Docker workspaces. The profile registry supports explicit promotion, disable, rollback, and operator-run monitoring. | Phase 9 validates learned policies in paired Docker trials on fresh tasks. Phase 10 extends deployment to ordinary sessions. |
 | Repeated improvement | The benchmark cycle checkpoints collection through canary and pauses for manual promotion. | An operator-started cycle can promote a one-attempt reduction with per-invocation authorization and two passing paired cohorts. | Phase 9 demonstrates repeated search-policy learning and redeployment on repository tasks. |
 
 Existing explicit verifier scores and replay coverage reporting should be preserved and extended. Unverified outcomes must not silently become successes or failures.
@@ -88,7 +88,7 @@ flowchart TD
 
 ## 5. Suggested implementation sequence
 
-Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–8 add verified repository tree collection, replay, and offline search-policy learning. Phase 9 is next and tests research parity on fresh repository tasks. Phase 10 brings validated search actions into ordinary sessions.
+Phases 0–5 establish the audit, arithmetic benchmark, and ordinary-session retry loop. Phases 6–9 add verified repository tree collection, replay, offline search-policy learning, and repeated redeployment in Docker trials. Phase 10 brings validated search actions into ordinary sessions.
 
 ### Phase 0 — Audit and establish a baseline
 
@@ -534,9 +534,73 @@ preserved the incumbent pass at budget 4, and gained a verified pass at budget 2
 
 ### Phase 9 — Demonstrate research parity on repository tasks
 
-- [ ] Run at least two rounds of offline policy learning and online redeployment. Add verified trees from each round to the replay pool for the next round.
-- [ ] Compare the learned policy with fixed exploration on fresh repository tasks, using the same agent, verifiers, and available budgets in both arms. Keep these tasks disjoint from the cohorts used to learn and select the policy.
-- [ ] Publish a reproducible result on a fresh multi-task cohort that preserves verified success and uses less compute. Include observed savings, replay coverage, unknown outcomes, and regressions.
+- [x] Run at least two rounds of offline policy learning and online redeployment. Add verified trees from each round to the replay pool for the next round.
+- [x] Compare the learned policy with fixed exploration on fresh repository tasks, using the same agent, verifiers, and available budgets in both arms. Keep these tasks disjoint from the cohorts used to learn and select the policy.
+- [x] Publish a reproducible result on a fresh multi-task cohort that preserves verified success and uses less compute. Include observed savings, replay coverage, unknown outcomes, and regressions.
+
+```bash
+hermes exploration cycle-tree --manifest campaign.json --workspace ./repository-campaign
+```
+
+Use a new workspace and a campaign manifest like the following. Each path points to a version 1
+trial manifest and resolves from the campaign manifest directory.
+
+```json
+{
+  "version": 1,
+  "branches": 2,
+  "refinements": 1,
+  "budgets": [2, 4],
+  "train": "seed-train.json",
+  "rounds": [
+    {"holdout": "holdout-1.json", "trial": "trial-1.json"},
+    {"holdout": "holdout-2.json", "trial": "trial-2.json"}
+  ],
+  "final": "fresh-tasks.json"
+}
+```
+
+Choose at least two attempt budgets including the structural maximum. Every cohort uses the same
+provider, model, Docker image, and per-attempt budgets. Reserve distinct task IDs and commit/verifier
+pairs for every cohort, and put at least two tasks in the final cohort.
+
+The first round learns against FIFO. Each round checks its offline nominee on a live paired trial
+against the current incumbent. The campaign pins one route, runs both arms from the same commit in
+separate Docker workspaces, and replays each arm's own recorded decisions. A passing candidate
+preserves every incumbent pass, has full replay coverage and complete request measurements, changes
+a search decision, and saves requests in aggregate. An unknown outcome in either arm blocks the
+round. The campaign adds reusable verified maximum-budget trees to the replay pool before advancing
+the incumbent. The final evaluation compares the resulting policy with the original FIFO on tasks
+reserved before learning.
+
+The workspace holds the trees, versioned replay-pool manifests, both Phase 8 learning reports, and
+`report.json` with paired live evidence. Discovery trees record the actual attempt cap separately
+from the structural maximum so `replay-tree` uses the original cap by default. A rejected or
+interrupted campaign keeps its evidence. To rerun, choose a new workspace. Policy activation is
+local to the experiment. Phase 10 covers profile deployment.
+
+#### Reproducible Docker result
+
+The benchmark ran real Hermes turns and independent verifiers in Docker with scripted loopback
+providers for repository work and policy proposals. Both live rounds added two verified trees
+to the replay pool. The first policy stopped after a pass. The second prioritized refinement
+after a failed start.
+
+| Comparison | Root requests, baseline → learned | Verified passes, baseline → learned |
+| --- | ---: | ---: |
+| Round 1 vs. FIFO | 12 → 10 | 1 → 1 |
+| Round 2 vs. round 1 | 10 → 8 | 1 → 2 |
+| Final two fresh tasks vs. FIFO | 24 → 16 | 2 → 4 |
+
+Totals span attempt budgets 2 and 4. Every live path replayed in full, with zero unknown arm
+outcomes and zero lost passes. The final policy saved a third of root requests and gained a
+verified pass on both fresh tasks at budget 2.
+
+```bash
+HERMES_TEST_DOCKER_IMAGE=debian:trixie-20261020-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad \
+  scripts/run_tests.sh tests/hermes_cli/test_exploration_tree_campaign.py \
+  -k test_cycle_tree_redeploys_twice_and_evaluates_fresh_tasks_in_docker
+```
 
 ### Phase 10 — Deploy broader search policies to ordinary sessions
 
