@@ -758,6 +758,53 @@ with `workspace`, `provider`, `model`, `credential_file`, and `credential_env`.
 The credential file is an operator-provided dotenv file. Select the marked test explicitly
 with `-m live --file-retries 0 --file-timeout 1800`.
 
+### Phase 12 — Run KernelBench on the RTX 2080 Ti
+
+- [x] Add the pinned KernelBench LayerNorm and ConvMax references and CUDA candidates.
+- [x] Run both full-size workloads with independent FP32 correctness and CUDA-event timing.
+- [x] Add CPU report tests, opt-in GPU tests, and a reproducible benchmark command.
+
+The benchmark uses the [KernelBench revision pinned by Dream-RSI](https://github.com/ScalingIntelligence/KernelBench/tree/423217d9fda91e0c2d67e4a43bf62f96f6d104f1)
+and the same input shapes, five seeded FP32 correctness trials, and 100 timed forwards per
+implementation. Results use KernelBench's `1e-4` absolute and relative tolerances. A
+correct result scores `1 / mean latency in ms`. Incorrect output scores zero and
+unavailable timing is recorded as null.
+
+LayerNorm uses tiled CUDA moments reduction and an affine pass. ConvMax uses the reference
+convolution and max pooling followed by a fused CUDA log-sum-exp and ReLU. The command times
+the complete forward for each arm, including the shared ConvMax stages. It uses the PyTorch
+CUDA wheel's NVRTC library to compile the bundled CUDA code for the detected GPU. The 2080 Ti
+uses `compute_75`.
+
+From the checkout root on Linux x86-64, use a separate Python 3.14 environment with `uv` on
+`PATH`. The environment needs access to the NVIDIA driver.
+
+```bash
+bench="$(mktemp -d)"
+uv --no-config venv --python 3.14 "$bench/venv"
+uv --no-config pip install --python "$bench/venv/bin/python" \
+  --index https://download.pytorch.org/whl/cu128 'torch==2.9.1+cu128'
+CUDA_CACHE_PATH="$bench/cuda-cache" "$bench/venv/bin/python" -m evals.dream_rsi.gpu \
+  --output "$bench/report.json"
+HERMES_TEST_DREAM_RSI_GPU_PYTHON="$bench/venv/bin/python" \
+  scripts/run_tests.sh tests/evals/test_dream_rsi_gpu.py
+```
+
+Use `--task layernorm` or `--task convmax` to run one workload and `--device` to select a
+CUDA device. The JSON report records the device, compiler target, software versions, and
+results for both arms.
+
+Measured on the home server's RTX 2080 Ti with PyTorch 2.9.1+cu128, cuDNN 9.10.2,
+NVRTC 12.8.93, and CUDA driver API 13.5. Both candidates passed all five correctness trials.
+
+| Workload | Reference mean | CUDA mean | Speedup | CUDA score |
+| --- | ---: | ---: | ---: | ---: |
+| LayerNorm | 6.993 ms | 2.436 ms | 2.87× | 0.41047 |
+| ConvMax | 25.442 ms | 24.835 ms | 1.024× | 0.04027 |
+
+Two full runs measured LayerNorm speedups of 2.87× and 2.89×. The ConvMax speedup
+was about 1.024× in both runs. The benchmark uses zero model calls.
+
 ## 6. Guidance for Codex
 
 Continue with the first open phase. Read repository-level and applicable nested `AGENTS.md` instructions before editing. Inspect the current code for the relevant entry points and interfaces. Report the baseline test results, the actual feature status, and a small first implementation milestone grounded in the code.
