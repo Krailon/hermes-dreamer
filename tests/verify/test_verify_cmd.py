@@ -94,7 +94,8 @@ def test_verification_attaches_only_classified_results(tmp_path, capsys, exit_co
 
     home = get_hermes_home()
     run_id = store.create_run(home, tmp_path)
-    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None)
+    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None,
+                     retry_decision_count=0, trace_incomplete=False)
     manifest = tmp_path / ".hermes"
     manifest.mkdir()
     command = f'"{sys.executable}" -c "raise SystemExit({exit_code})"'
@@ -116,7 +117,8 @@ def test_verification_requires_the_owning_workspace_and_profile(tmp_path, capsys
 
     home = get_hermes_home()
     run_id = store.create_run(home, tmp_path)
-    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None)
+    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None,
+                     retry_decision_count=0, trace_incomplete=False)
     other = tmp_path / "other"
     other.mkdir()
     assert run_verify_command(make_args(other, exploration_run=run_id)) == 2
@@ -141,7 +143,8 @@ def test_full_verification_timeout_remains_unknown(tmp_path, monkeypatch, capsys
 
     home = get_hermes_home()
     run_id = store.create_run(home, tmp_path)
-    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None)
+    store.finish_run(home, run_id, "completed", elapsed_ms=1, api_calls=1, tokens=None,
+                     retry_decision_count=0, trace_incomplete=False)
     (tmp_path / "go.mod").write_text("module example\n", encoding="utf-8")
     timed_out = VerifyResult("tests", [PhaseResult("test", "private command", None, 1, "private output", timed_out=True)])
     monkeypatch.setattr("agent.verify.run_verify", lambda *_args, **_kwargs: timed_out)

@@ -82,7 +82,7 @@ def _advance(capture: TurnCapture, action: str, **metadata) -> str | None:
 
 
 def _local_workspace(cwd: Path | str | None) -> Path | None:
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
 
     if cwd and terminal_env("TERMINAL_ENV", "local").strip().lower() == "local":
         path = Path(cwd)
