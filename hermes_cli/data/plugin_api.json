@@ -47,6 +47,7 @@
         "gateway.status",
         "hermes_cli.auth_oauth_pkce_plugin",
         "hermes_cli.config",
+        "hermes_cli.exploration_task_turn:register_verified_repository_tool",
         "hermes_cli.plugin_events",
         "hermes_cli.plugin_provider_requests",
         "hermes_constants",

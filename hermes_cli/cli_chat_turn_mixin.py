@@ -46,6 +46,18 @@ def _program_outcome(result):
     return ("done", "")
 
 
+def _exploration_submit_fields(agent, *, interactive: bool, message, task_id: str | None) -> dict:
+    from agent.completion_notices.rendering import TimelineNotification
+    from agent.exploration_interactive import settings
+    from hermes_cli.gateway_agent import GatewayAgent
+
+    if not interactive or not isinstance(agent, GatewayAgent) or isinstance(message, TimelineNotification):
+        return {}
+    if task_id or settings("delegation").get("enabled") is True:
+        return {"exploration_cli": True, "verified_task": task_id}
+    return {}
+
+
 class CLIChatTurnMixin:
     """chat() and its per-turn phase helpers."""
 
@@ -528,17 +540,13 @@ class CLIChatTurnMixin:
         _author = getattr(self, "_single_query_turn_author", None)
         _author_kwargs = ({"turn_author": _author}
                           if _author is not None and _accepts_keyword(self.agent.run_conversation, "turn_author") else {})
-        from hermes_cli.gateway_agent import GatewayAgent
-        from agent.completion_notices.rendering import TimelineNotification
-        if (isinstance(self.agent, GatewayAgent) and getattr(self, "_interactive_turn", False)
-                and not isinstance(message, TimelineNotification)):
-            from agent.exploration_interactive import settings
-
-            if turn.verified_task or settings("delegation").get("enabled") is True:
-                _author_kwargs.update(exploration_cli=True, verified_task=turn.verified_task)
         try:
             from agent.notification_presentation import notification_turn
             muted = getattr(turn, "mute_notification_reply", False)
+            _author_kwargs.update(_exploration_submit_fields(
+                getattr(self, "agent", None), interactive=getattr(self, "_interactive_turn", False),
+                message=message, task_id=turn.verified_task,
+            ))
             with notification_turn(self.agent, muted=muted, session_id=self.session_id):
                 turn.result = self.agent.run_conversation(
                     user_message=agent_message,

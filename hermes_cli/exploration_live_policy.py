@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from agent.exploration_interactive import delegation_signature
+from approval.gate import check_all_command_guards
 from hermes_cli.exploration_frontier import STOP, Bounds, Frontier
 from hermes_cli.exploration_search_policy import SearchPolicy, fingerprint
 from hermes_cli.exploration_tree import collect_tree
@@ -26,7 +27,6 @@ def guarded_setup(manifest: TrialManifest, *, approval_callback=None,
     from agent.exploration_deployment_store import read_active
     from agent.exploration_retry_policy import RetryPolicy
     from hermes_constants import get_hermes_home
-    from tools.approval import check_all_command_guards
 
     context = copy_context()
 

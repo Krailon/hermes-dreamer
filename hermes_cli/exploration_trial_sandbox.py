@@ -124,7 +124,7 @@ class TrialDocker:
             return None
         return int(fields[2])
 
-    def run(self, workspace: str, command: str, *, timeout: int, source: BinaryIO | None = None,
+    def run(self, workspace: str, command: str, *, timeout: float, source: BinaryIO | None = None,
             output_limit: int = 16_000) -> CommandResult:
         try:
             with self._container(workspace, command) as name:
@@ -156,10 +156,13 @@ class TrialDocker:
         with archive.open("xb") as target, subprocess.Popen(
             args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ) as process:
+            stdout = process.stdout
+            assert stdout is not None
+
             def drain() -> None:
                 size = 0
                 try:
-                    for chunk in iter(lambda: process.stdout.read(64 * 1024), b""):
+                    for chunk in iter(lambda: stdout.read(64 * 1024), b""):
                         size += len(chunk)
                         if size > MAX_SNAPSHOT_BYTES:
                             raise SnapshotUnavailable("Workspace snapshot exceeds the 64 MiB limit.", reason="snapshot_too_large")
@@ -179,7 +182,7 @@ class TrialDocker:
                 raise SnapshotUnavailable("Workspace snapshot export failed.")
         return digest.hexdigest()
 
-    def _start(self, name: str, source: BinaryIO | None, timeout: int, output_limit: int) -> str:
+    def _start(self, name: str, source: BinaryIO | None, timeout: float, output_limit: int) -> str:
         capture = _BoundedOutputCollector(output_limit)
         args = [self.executable, "start", "--attach"]
         if source is not None:
@@ -187,15 +190,18 @@ class TrialDocker:
         with subprocess.Popen([*args, name], stdin=source if source is not None else subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding="utf-8", errors="replace") as process:
+            stdout = process.stdout
+            assert stdout is not None
+
             def drain() -> None:
-                for chunk in iter(lambda: process.stdout.read(4096), ""):
+                for chunk in iter(lambda: stdout.read(4096), ""):
                     capture.append(chunk)
 
             self._wait_for_output(process, drain, timeout=timeout)
         return capture.render()
 
     @staticmethod
-    def _wait_for_output(process: subprocess.Popen, drain, *, timeout: int) -> None:
+    def _wait_for_output(process: subprocess.Popen, drain, *, timeout: float) -> None:
         reader = spawn_context_thread(drain, name="exploration-trial-output")
         reader.start()
         try:

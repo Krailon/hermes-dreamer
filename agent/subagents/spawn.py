@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # The delegate_tool_* siblings hold the pieces split out of this module; the names this module's code uses, and the
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
+from agent.exploration_interactive import child_budget, meter_children
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
@@ -37,6 +38,7 @@ from agent.subagents.config import (
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.live_log import create_live_transcripts
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -691,8 +693,6 @@ def delegate_task(
     if err:
         return tool_error(err)
 
-    from agent.exploration_interactive import child_budget
-
     budget = child_budget(parent_agent) if credentials_cfg is None else None
     requested = len(runnable)
     if budget is not None and not budget.reserve(requested):
@@ -707,8 +707,6 @@ def delegate_task(
     finally:
         if budget is not None:
             budget.release(requested - len(children))
-    from agent.exploration_interactive import meter_children
-
     meter_children(children)
     return _run_batch(batch, background)
 
@@ -730,7 +728,6 @@ def _prepare_spawn(task_list, task_schemas, task_images, routes, parent_agent, c
     # (with a warning — that fallback is exactly the #91996 failure mode).
     _live_home = _parent_live_home(parent_agent)
 
-    from agent.subagents.live_log import create_live_transcripts
     live_deleg_id, live_writers, live_paths = create_live_transcripts(
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
         home=_live_home,

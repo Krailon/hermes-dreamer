@@ -240,7 +240,7 @@ def record_child_result(branch: Branch | None, entry: dict, *, background: bool)
     metadata: dict[str, Any] = {"status": status, "mode": "background" if background else "sync"}
     if not branch.external:
         duration = entry.get("duration_seconds")
-        if type(duration) in (int, float) and 0 <= duration < 2**53 and math.isfinite(duration):
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool) and 0 <= duration < 2**53 and math.isfinite(duration):
             metadata["elapsed_ms"] = _count(round(duration * 1000))
         metadata["api_calls"] = _count(entry.get("api_calls"))
         tokens = entry.get("tokens")

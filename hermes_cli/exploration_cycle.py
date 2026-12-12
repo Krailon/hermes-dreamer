@@ -136,7 +136,7 @@ def _advance(registry: Registry, item: dict, canary: TrialManifest, confirmation
         return _stop(registry, cycle_id, "rejected", "verified_pass_regression")
     if not primary["recommend"]:
         return _stop(registry, cycle_id, "rejected", "canary_failed")
-    if not auto_promote:
+    if not auto_promote or confirmation is None:
         return _stop(registry, cycle_id, "awaiting_promotion", item["reason"] or "explicit_promotion_required")
     reason = _auto_objection(registry, state, entry)
     if reason is not None:

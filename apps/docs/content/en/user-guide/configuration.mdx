@@ -3333,6 +3333,32 @@ checkpoints:
 ```
 
 
+## Dream-RSI exploration
+
+Dream-RSI can record exploration decisions and evaluate bounded retry, repository search, and
+delegation policies. The settings are scoped to the current Hermes profile.
+
+```yaml
+exploration:
+  capture: false
+  search:
+    enabled: false
+    tasks_manifest: null
+  delegation:
+    enabled: false
+```
+
+- `exploration.capture` records decision and outcome metadata for replay. Inspect the captures
+  with `hermes exploration list` and `hermes exploration show`.
+- `exploration.search.enabled` enables approved repository search policies for eligible interactive
+  CLI turns. Enable the `verified-repository` plugin, make the `terminal` and `verified_repository`
+  toolsets available, and select Docker as the terminal backend.
+- `exploration.search.tasks_manifest` points to the verified task manifest. Relative paths resolve
+  from the profile directory. Use `/explore-task <task-id>` to select a pinned task from that manifest.
+- `exploration.delegation.enabled` lets a promoted delegation policy cap the direct children of an
+  eligible interactive CLI turn. Stage, canary, promote, disable, and roll back policies with
+  `hermes exploration deploy`.
+
 ## Delegation
 
 Configure subagent behavior for the delegate tool:

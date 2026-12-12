@@ -17,7 +17,7 @@ from uuid import uuid4
 from agent.exploration_benchmark import (
     ATTEMPT_BUDGETS, BenchmarkAttempt, BenchmarkExecution, BenchmarkRun, BenchmarkTree, Outcome,
 )
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from agent.runtime_scope import bind_state, scope_for_profile
 from utils import atomic_json_write
 
 from .policy import INCUMBENT, Policy
@@ -164,8 +164,7 @@ def benchmark_runner(route: dict[str, Any]) -> Iterator[RunAgent]:
 
     with TemporaryDirectory(prefix="hermes-dream-rsi-") as home:
         def run(prompt: str) -> dict[str, Any]:
-            token = set_hermes_home_override(home)
-            try:
+            with bind_state(scope_for_profile(home), secrets={}, defer_terminal=True):
                 from run_agent import AIAgent
 
                 with closing(AIAgent(
@@ -175,11 +174,9 @@ def benchmark_runner(route: dict[str, Any]) -> Iterator[RunAgent]:
                     tool_progress_mode="off", max_iterations=2, max_tokens=256,
                     run_budget_seconds=60, cwd=home,
                 )) as agent:
-                    if agent.tools:
+                    if getattr(agent, "tools", None):
                         raise BenchmarkSetupError("The benchmark requires an empty Hermes tool surface.")
                     return agent.run_conversation(prompt)
-            finally:
-                reset_hermes_home_override(token)
 
         try:
             yield run

@@ -17,6 +17,8 @@ RESULT_PREFIX = "HERMES_DREAM_RSI_RESULT "
 def _load(name: str):
     path = Path(__file__).with_name(f"{name}.py")
     spec = spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load the benchmark module {name}.")
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -42,7 +44,7 @@ def _math_candidate(task: str) -> dict:
     return data
 
 
-class _LassoResultReader(pickle.Unpickler):
+class _LassoResultReader(pickle.Unpickler):  # noqa: S301 - rejects class loading and runs inside the disposable scorer
     def find_class(self, module, name):
         # The upstream Lasso worker emits only primitive timing and validity data.
         raise pickle.UnpicklingError("Expected a primitive Lasso result")
@@ -52,7 +54,7 @@ def _score(task: str) -> dict:
     if task != "lasso_path":
         # The optional SimpleTES construction recorder is outside the benchmark.
         construction = ModuleType("simpletes.construction")
-        construction.capture_construction_if_requested = lambda *_args, **_kwargs: None
+        construction.__dict__["capture_construction_if_requested"] = lambda *_args, **_kwargs: None
         sys.modules["simpletes.construction"] = construction
     evaluator = _load("evaluator")
     if task == "lasso_path":

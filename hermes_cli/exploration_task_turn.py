@@ -10,10 +10,12 @@ from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
 from threading import Lock
 from time import time
+from typing import Protocol
 
 from agent.exploration_deployment_store import read_active_lane
 from agent.exploration_interactive import eligible, reachable_tools, settings
 from agent.exploration_retry_policy import agent_route_identity
+from agent.iteration_budget import IterationBudget
 from hermes_cli.exploration_frontier import Bounds
 from hermes_cli.exploration_live_policy import guarded_setup, repository_arm, trial_settings
 from hermes_cli.exploration_search_policy import SearchPolicy
@@ -28,6 +30,8 @@ _TASK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 class TaskRequest(str):
     """A CLI input bearing the trusted slash handler's task selection."""
 
+    task_id: str
+
     def __new__(cls, task_id: str):
         if _TASK_ID.fullmatch(task_id) is None:
             raise ValueError("Use /explore-task <task-id> with a task ID from the profile manifest.")
@@ -36,9 +40,14 @@ class TaskRequest(str):
         return request
 
 
+class _GrantAgent(Protocol):
+    session_id: str
+    iteration_budget: IterationBudget
+
+
 @dataclass
 class Grant:
-    agent: object
+    agent: _GrantAgent
     task_id: str
     home: Path
     used: bool = False
@@ -46,6 +55,21 @@ class Grant:
 
 
 _grant: ContextVar[Grant | None] = ContextVar("repository_task_grant", default=None)
+
+
+def register_verified_repository_tool(ctx) -> None:
+    """Register the CLI-authorized repository task tool in the plugin's scope."""
+    ctx.register_tool(
+        name=TOOL,
+        toolset="verified_repository",
+        handler=run_granted,
+        check_fn=available,
+        schema={
+            "name": TOOL,
+            "description": "Run the pinned repository task selected by the user through /explore-task.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    )
 
 
 def available() -> bool:

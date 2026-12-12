@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from itertools import chain
 import re
 from sys import float_info
+from typing import TypeGuard
 
 from hermes_cli.exploration_frontier import STOP, ActionPlan, Attempt, Bounds, Frontier, SelectionError
 from hermes_cli.exploration_search_policy import SearchPolicy
@@ -32,7 +33,7 @@ class RecordedTree:
                 or raw["version"] != 1 or raw.get("kind") != "repository-discovery-tree"):
             raise ValueError("Expected a version 1 repository discovery tree.")
         run_id, task_id, status = raw.get("run_id"), raw.get("task_id"), raw.get("status")
-        if not all(isinstance(value, str) and value for value in (run_id, task_id)):
+        if not isinstance(run_id, str) or not run_id or not isinstance(task_id, str) or not task_id:
             raise ValueError("The tree needs run and task IDs.")
         if status not in ("running", "completed", "interrupted", "failed"):
             raise ValueError("Invalid discovery tree status.")
@@ -48,7 +49,10 @@ class RecordedTree:
 def _read_bounds(raw: object) -> tuple[Bounds, int]:
     if not isinstance(raw, dict):
         raise ValueError("The tree needs a discovery budget.")
-    bounds = Bounds(raw.get("branches"), raw.get("refinements_per_branch"))
+    branches, refinements = raw.get("branches"), raw.get("refinements_per_branch")
+    if not isinstance(branches, int) or not isinstance(refinements, int):
+        raise ValueError("Choose 1–4 branches and 0–2 refinements per branch.")
+    bounds = Bounds(branches, refinements)
     if type(raw.get("max_attempts")) is not int or raw["max_attempts"] != bounds.max_attempts:
         raise ValueError("The tree's attempt budget does not match its branch and refinement limits.")
     limit = raw.get("attempt_limit", bounds.max_attempts)
@@ -76,8 +80,8 @@ def _is_measurement(value: object) -> bool:
     return value is None or (type(value) is int and value >= 0)
 
 
-def is_score(value: object) -> bool:
-    return type(value) in (float, int) and 0 <= value <= float_info.max
+def is_score(value: object) -> TypeGuard[int | float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= float_info.max
 
 
 def _validate_observation(record: dict, attempt: Attempt) -> None:

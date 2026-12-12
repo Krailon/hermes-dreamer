@@ -119,7 +119,9 @@ def _summary(batch: dict) -> dict:
     losses = sorted({pair["task_id"] for pair in pairs
                      if pair["baseline"]["outcome"] == "pass" and pair["candidate"]["outcome"] == "fail"})
     completed = len(batch["pairs"]) == len(batch["task_ids"])
-    return {"recommend": completed and measured and not unknown and not losses and totals["candidate"] < totals["baseline"]
+    baseline, candidate = totals["baseline"], totals["candidate"]
+    return {"recommend": completed and not unknown and not losses and baseline is not None and candidate is not None
+                         and candidate < baseline
                          and set(batch["required_actions"]) <= set(actions),
             "actions": actions, "requests": totals, "unknown_pairs": unknown, "pass_regressions": losses,
             "completed_tasks": len(batch["pairs"]), "total_tasks": len(batch["task_ids"]), "pairs": pairs}

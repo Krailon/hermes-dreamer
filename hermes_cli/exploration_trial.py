@@ -161,10 +161,9 @@ def _child_scope(parent, child):
 def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialManifest, policy: RetryPolicy | None,
                comparator: RetryPolicy | None, home: Path, *, delegation: dict | None = None) -> dict:
     from agent.exploration_interactive import trial_children
-    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from agent.runtime_scope import bind_state, scope_for_profile
     from gateway.session_context import scoped_current_session_id
     from hermes_cli.config import atomic_config_replace
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from run_agent import AIAgent
     from agent.subagents.config import gateway_delegation_inline_scope
     from tools.registry import registry
@@ -188,9 +187,7 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
         return json.dumps({"returncode": result.exit_code, "output": result.output})
 
     home.mkdir()
-    home_token = set_hermes_home_override(home)
-    secret_token = set_secret_scope({}, profile_home=str(home))
-    try:
+    with bind_state(scope_for_profile(home), secrets={}, defer_terminal=True):
         atomic_config_replace(home / "config.yaml", setup.profile_settings)
         scope = registry.current_scope_key()
         registry.register(name=_TOOL, toolset=_TOOL, schema=_TOOL_SCHEMA, handler=terminal, scope=scope)
@@ -208,7 +205,7 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
                 trial_children(agent, delegation["max_children"]) if delegation is not None else nullcontext()
             ) as child_metrics:
                 expected = {_TOOL} if delegation is None else {_TOOL, "delegate_task"}
-                if agent.valid_tool_names != expected or agent_route_identity(agent) != setup.identity:
+                if getattr(agent, "valid_tool_names", None) != expected or agent_route_identity(agent) != setup.identity:
                     raise ValueError("The trial agent could not bind its restricted sandbox tool and pinned route.")
                 started = monotonic()
                 with _child_scope(setup.parent, agent):
@@ -220,9 +217,6 @@ def _run_agent(task: Task, setup: TrialSetup, workspace: str, manifest: TrialMan
             closed.set()
             with command_lock:
                 registry.deregister(_TOOL, scope=scope)
-    finally:
-        reset_secret_scope(secret_token)
-        reset_hermes_home_override(home_token)
     if result.get("interrupted"):
         raise KeyboardInterrupt
     metrics = {"root_harness_requests": observations.requests, "interventions": observations.interventions,

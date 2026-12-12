@@ -32,7 +32,10 @@ def _read_program(snapshot: Snapshot) -> bytes | None:
                 continue
             if program is not None or not entry.isfile() or not 0 < entry.size <= _MAX_PROGRAM_BYTES:
                 return None
-            with archive.extractfile(entry) as stream:
+            stream = archive.extractfile(entry)
+            if stream is None:
+                return None
+            with stream:
                 program = stream.read(_MAX_PROGRAM_BYTES + 1)
     return program
 
@@ -43,7 +46,7 @@ def _add(archive: tarfile.TarFile, name: str, content: bytes) -> None:
     archive.addfile(entry, BytesIO(content))
 
 
-def _run(docker: TrialDocker, step: str, task: str, files: dict[str, bytes], timeout: int,
+def _run(docker: TrialDocker, step: str, task: str, files: dict[str, bytes], timeout: float,
          *, submission: dict | None = None) -> CommandResult:
     with docker.workspace() as workspace, TemporaryFile() as archive, TemporaryFile() as source:
         with tarfile.open(fileobj=archive, mode="w") as bundle:
@@ -90,7 +93,7 @@ def _eval_score(result: CommandResult) -> int | float | None:
 
 
 def _number(value: object) -> bool:
-    return type(value) in (int, float) and -float_info.max <= value <= float_info.max
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and -float_info.max <= value <= float_info.max
 
 
 def _submission_valid(task: str, data: dict) -> bool:
@@ -111,7 +114,7 @@ class Evaluator:
     task: str
     source: bytes
 
-    def _score(self, docker: TrialDocker, program: bytes, seconds: int) -> int | float | None:
+    def _score(self, docker: TrialDocker, program: bytes, seconds: float) -> int | float | None:
         files = {"evaluator.py": self.source}
         if self.task == SMOKE:
             files["program.py"] = program
@@ -126,7 +129,7 @@ class Evaluator:
             return 0
         return _eval_score(_run(docker, "score", self.task, files, 20, submission=data))
 
-    def verify(self, docker: TrialDocker, program: bytes | None, *, seconds: int | None = None) -> dict:
+    def verify(self, docker: TrialDocker, program: bytes | None, *, seconds: float | None = None) -> dict:
         started = monotonic()
         try:
             score = 0 if program is None else self._score(docker, program, seconds or _VERIFICATION_SECONDS[self.task])

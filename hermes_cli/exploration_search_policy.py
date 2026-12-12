@@ -60,7 +60,8 @@ class SearchRule:
         eligible = (
             attempt for attempt in available
             if (attempt.parent_id is None) == (self.action == "start")
-            and (self.parent_outcome is None or outcomes[attempt.parent_id] == self.parent_outcome)
+            and (self.parent_outcome is None
+                 or (attempt.parent_id is not None and outcomes[attempt.parent_id] == self.parent_outcome))
         )
         choose = max if self.order == "highest_branch" else min
         return choose(eligible, key=lambda attempt: attempt.branch_id, default=None)

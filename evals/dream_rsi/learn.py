@@ -34,7 +34,10 @@ class LearningTarget:
         incumbent = Policy.from_dict(report.get("incumbent_policy"))
         if incumbent.digest != report.get("incumbent_hash"):
             raise ValueError("Incumbent policy hash does not match the learning report.")
-        return cls(incumbent, report.get("budget"))
+        budget = report.get("budget")
+        if not isinstance(budget, int):
+            raise ValueError("Invalid learning report attempt budget.")
+        return cls(incumbent, budget)
 
     def evaluate(self, run: BenchmarkRun, candidate: Policy) -> dict[str, Any]:
         return compare_budget(run, candidate, self.budget, incumbent=self.incumbent)
