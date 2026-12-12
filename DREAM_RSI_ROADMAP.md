@@ -14,7 +14,7 @@ The goal is to improve how Hermes orchestrates its existing capabilities through
 - Upstream PR: [#122498 — feat(agent): add replayable exploration policy seam](https://github.com/NousResearch/hermes-agent/pull/122498)
 - Related upstream proposal: [Issue #117030 — Replay-based self-improvement for Hermes exploration policies](https://github.com/NousResearch/hermes-agent/issues/117030)
 - Research references include the [Dream-RSI paper](https://arxiv.org/abs/2609.14858) and the [Google Research implementation](https://github.com/google-research/dream-rsi).
-- Local project convention: `dream-rsi` is the integration branch; `dream-rsi-foundation` preserves the imported PR snapshot, if created using the recommended setup commands.
+- `dream-rsi-next` carries the integration on the newer Hermes main. `dream-rsi` preserves the original integration stack and `dream-rsi-foundation` marks the imported PR snapshot if the foundation branch was created.
 
 The project is based on an independently maintained, upstream-tracking Hermes fork. Preserve the foundation commits and their authorship. Avoid making the integration dependent on Nagisa's mutable development branch.
 
@@ -804,6 +804,24 @@ NVRTC 12.8.93, and CUDA driver API 13.5. Both candidates passed all five correct
 
 Two full runs measured LayerNorm speedups of 2.87× and 2.89×. The ConvMax speedup
 was about 1.024× in both runs. The benchmark uses zero model calls.
+
+### Validation on `dream-rsi-next`
+
+The port carries all 18 commits that followed the foundation. The interactive
+policy tests exercise the current gateway admission path, profile-scoped approval
+guards, and the bundled opt-in repository tool. The Docker tests also exercise
+retry deployment and rollback, repository replay and learning, and a two-round
+search policy campaign. All 25 repository checks and 275 tests passed across
+the integration, CPU, and GPU suites.
+
+All five published CPU seeds passed again in Docker. The four math scores matched
+the table above and Lasso scored 0.031926 on the rerun. The scripted CPU comparison
+preserved scores in all four pairs and saved 16 requests with full replay coverage.
+The hosted Lasso smoke and paired math pilot remain open in Phase 11.
+
+Both full-size GPU workloads passed all five FP32 correctness trials again on the
+RTX 2080 Ti. In the port run, LayerNorm went from 6.886 ms to 2.434 ms (2.83×)
+and ConvMax went from 25.401 ms to 24.904 ms (1.020×).
 
 ## 6. Guidance for Codex
 
